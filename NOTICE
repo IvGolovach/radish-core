@@ -1,0 +1,12 @@
+Radish Core
+Copyright (c) 2026 Radish.
+
+This repository includes software under the Apache License 2.0:
+
+- RadishPrivacyKit
+- RadishPairing
+
+Third-party Swift dependencies fetched by SwiftPM:
+
+- swift-crypto (github.com/apple/swift-crypto) — Apache License 2.0.
+- swift-asn1 (github.com/apple/swift-asn1) — Apache License 2.0.

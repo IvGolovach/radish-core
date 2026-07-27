@@ -1,0 +1,16 @@
+{
+  "indentation": {
+    "spaces": 4
+  },
+  "lineLength": 120,
+  "multiElementCollectionTrailingCommas": false,
+  "rules": {
+    "DoNotUseSemicolons": true,
+    "FileScopedDeclarationPrivacy": false,
+    "IdentifiersMustBeASCII": true,
+    "NoAccessLevelOnExtensionDeclaration": false,
+    "OrderedImports": true,
+    "UseTripleSlashForDocumentationComments": true
+  },
+  "version": 1
+}

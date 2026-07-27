@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  provenance:
+    name: Export scope and provenance
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify authorized files and hashes
+        run: Scripts/verify-export.sh --skip-tests --skip-format
+
+  quality:
+    name: Format, build, and test
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify formatting
+        run: xcrun swift-format lint --configuration .swift-format --strict --recursive Sources Tests Package.swift
+      - name: Verify resolved dependencies
+        run: |
+          swift package resolve
+          git diff --exit-code -- Package.resolved
+      - name: Test debug configuration
+        run: swift test --disable-sandbox
+      - name: Test release configuration
+        run: swift test --disable-sandbox -c release

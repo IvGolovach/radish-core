@@ -1,0 +1,100 @@
+# Threat Model
+
+## Purpose
+
+This document describes the security properties and limits of Radish Core. It
+is not a threat model for the complete Radish application or its operating
+environment.
+
+## Protected Assets
+
+- The 32-byte household sync secret.
+- Canonical reviewed record bytes.
+- Sealed record objects and their capability identifiers.
+- Authenticated sync bundles and sequence state.
+- Correction, voided-event, and deletion-tombstone state.
+- Pairing payload integrity, version, and validity window.
+
+## Trust Assumptions
+
+- The integrating application supplies canonical record bytes.
+- The operating system provides a cryptographically secure random source.
+- The integrating application stores the household secret in a platform-secure
+  credential store and authorizes transport participants correctly.
+- Apple's `swift-crypto` implementation provides the documented AES-GCM, HKDF,
+  HMAC, and SHA-256 properties.
+- A device that legitimately possesses the household secret is trusted to read
+  and create household data.
+
+## Threats In Scope
+
+### Tampering
+
+- Modified ciphertext, nonce, tag, capability ID, or content ID.
+- Modified authenticated bundle metadata.
+- Object omission, injected tombstones, voided events, or sequence changes.
+- A malformed object attempting to partially apply otherwise valid metadata.
+
+### Rollback And Resurrection
+
+- A stale synchronized bundle attempting to restore a locally deleted record.
+- Duplicate imports attempting to amplify ledger entries.
+
+### Downgrade And Migration
+
+- A current authenticated bundle being mislabeled as a legacy bundle.
+- Unauthenticated legacy metadata attempting to create trusted deletion,
+  correction, or sequencing state.
+
+Legacy imports are add-only. Individually sealed legacy objects must still
+authenticate and match their content IDs. Unauthenticated legacy tombstones,
+ledger entries, voided entries, and sequence counters are discarded during an
+exact migration.
+
+### Resource Exhaustion
+
+- Oversized encoded bundles.
+- Excessive object, ledger, or metadata counts.
+- Excessive identifier, event body, individual object, or cumulative object
+  sizes.
+
+Limits are enforced before expensive decoding or before state is mutated.
+
+### Pairing Validation
+
+- Malformed or unsupported pairing payloads.
+- Secrets with an invalid decoded length.
+- Expired pairing payloads.
+
+## Security Properties
+
+- AES-256-GCM authenticates each sealed object and binds it to its capability
+  and content identity through additional authenticated data.
+- HMAC-SHA-256 authenticates the complete current sync-bundle payload before it
+  is staged.
+- Import, replacement, and migration validate data before committing state.
+- Tombstones win over stale object copies.
+- Pairing payloads are deterministic for stable QR rendering, versioned, and
+  time-bounded.
+
+## Threats Outside This Repository
+
+- A compromised device, process, kernel, Apple ID, or iCloud account.
+- Malware reading the household secret after the user unlocks a device.
+- Screenshot or shoulder-surfing attacks against pairing UI.
+- Incorrect CloudKit permissions or application-level authorization.
+- Receipt capture, OCR, extraction, provider retention, analytics, or payment
+  behavior.
+- A malicious or modified application binary that bypasses this package.
+- Side-channel resistance beyond the guarantees of the platform and
+  `swift-crypto`.
+- Availability attacks that remain within the documented resource limits.
+
+## Residual Risks
+
+The core cannot prevent an authorized household device from exporting readable
+data after decryption. Legacy add-only migration preserves compatibility, so a
+holder of the correct household secret can reintroduce a valid sealed legacy
+object unless a current local tombstone already suppresses it. Application
+security still depends on correct key storage, participant authorization, and
+use of these APIs.
