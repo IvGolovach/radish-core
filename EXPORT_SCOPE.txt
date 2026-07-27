@@ -23,6 +23,7 @@ Sources/RadishPairing/Pairing.swift
 Sources/RadishPrivacyKit/Adapter/LocalGrainAdapter.swift
 Sources/RadishPrivacyKit/Adapter/RadishCID.swift
 Sources/RadishPrivacyKit/Adapter/RadishGrainAdapter.swift
+Sources/RadishPrivacyKit/Adapter/SyncBundleLimits.swift
 Sources/RadishPrivacyKit/RadishPrivacyKit.swift
 Sources/RadishPrivacyKit/SaltedHash.swift
 THREAT_MODEL.md
@@ -30,3 +31,4 @@ Tests/RadishPairingTests/PairingTests.swift
 Tests/RadishPrivacyKitTests/LocalGrainAdapterTests.swift
 Tests/RadishPrivacyKitTests/RadishPrivacyKitTests.swift
 VERSION
+docs/radish-grain-decision.md

@@ -84,7 +84,7 @@ final class LocalGrainAdapterTests: XCTestCase {
                 newPayloadCID: PayloadCID("cidv1-sha256-00")
             )
         ) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.ledgerEvents))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.ledgerEvents))
         }
         XCTAssertEqual(adapter.activeEvents(), [original])
     }
@@ -438,11 +438,22 @@ extension LocalGrainAdapterTests {
 
         XCTAssertThrowsError(try target.importSyncBundle(oversized)) { error in
             XCTAssertEqual(
-                error as? AdapterError,
+                error as? SyncBundleError,
                 .bundleResourceLimitExceeded(.encodedBytes)
             )
         }
         XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
+    }
+
+    func testDefaultObjectBudgetLeavesEncodedBundleHeadroom() {
+        let limits = SyncBundleLimits.default
+        let base64ObjectBytes = 4 * ((limits.maxCumulativeObjectBytes + 2) / 3)
+        let minimumEnvelopeHeadroom = 8 * 1_024 * 1_024
+
+        XCTAssertLessThanOrEqual(
+            base64ObjectBytes + minimumEnvelopeHeadroom,
+            limits.maxEncodedBytes
+        )
     }
 
     func testObjectCountLimitRejectsAuthenticatedBundleWithoutMutation() throws {
@@ -458,7 +469,7 @@ extension LocalGrainAdapterTests {
         let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
 
         XCTAssertThrowsError(try target.importSyncBundle(source.exportSyncBundle())) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.objects))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.objects))
         }
         XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
     }
@@ -472,7 +483,7 @@ extension LocalGrainAdapterTests {
         let healthy = try target.putPrivateObject(canonicalBytes: Data("target".utf8))
 
         XCTAssertThrowsError(try target.importSyncBundle(source.exportSyncBundle())) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.objects))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.objects))
         }
         XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("target".utf8))
     }
@@ -497,7 +508,7 @@ extension LocalGrainAdapterTests {
 
         XCTAssertThrowsError(try target.importSyncBundle(sourceBundle)) { error in
             XCTAssertEqual(
-                error as? AdapterError,
+                error as? SyncBundleError,
                 .bundleResourceLimitExceeded(.encodedBytes)
             )
         }
@@ -527,7 +538,7 @@ extension LocalGrainAdapterTests {
             try adapter.putPrivateObject(canonicalBytes: Data(repeating: 0x44, count: 260))
         ) { error in
             XCTAssertEqual(
-                error as? AdapterError,
+                error as? SyncBundleError,
                 .bundleResourceLimitExceeded(.encodedBytes)
             )
         }
@@ -556,7 +567,7 @@ extension LocalGrainAdapterTests {
             try adapter.appendPrivateEvent(type: "PurchaseAppend", body: secondBody)
         ) { error in
             XCTAssertEqual(
-                error as? AdapterError,
+                error as? SyncBundleError,
                 .bundleResourceLimitExceeded(.encodedBytes)
             )
         }
@@ -585,7 +596,7 @@ extension LocalGrainAdapterTests {
             try adapter.correct(oldEventRef: original, newPayloadCID: payloadCID)
         ) { error in
             XCTAssertEqual(
-                error as? AdapterError,
+                error as? SyncBundleError,
                 .bundleResourceLimitExceeded(.encodedBytes)
             )
         }
@@ -607,10 +618,10 @@ extension LocalGrainAdapterTests {
         XCTAssertThrowsError(
             try target.putPrivateObject(canonicalBytes: Data(repeating: 0x45, count: 30))
         ) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.cumulativeObjectBytes))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.cumulativeObjectBytes))
         }
         XCTAssertThrowsError(try target.importSyncBundle(source.exportSyncBundle())) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.cumulativeObjectBytes))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.cumulativeObjectBytes))
         }
         XCTAssertEqual(
             try target.openPrivateObject(capID: healthy.capID),
@@ -630,7 +641,7 @@ extension LocalGrainAdapterTests {
         let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
 
         XCTAssertThrowsError(try target.importSyncBundle(source.exportSyncBundle())) { error in
-            XCTAssertEqual(error as? AdapterError, .bundleResourceLimitExceeded(.objectBytes))
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.objectBytes))
         }
         XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
     }

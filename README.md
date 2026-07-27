@@ -51,7 +51,7 @@ logic.
 
 ## Requirements
 
-- Swift 6.0 or newer
+- Swift 6.1 or newer
 - macOS 14 or iOS 18 when integrating the libraries
 - Xcode command-line tools for the repository format check
 
