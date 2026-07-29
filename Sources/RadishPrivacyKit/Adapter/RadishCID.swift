@@ -6,9 +6,11 @@ import Foundation
 
 /// Content identity for canonical object bytes: a versioned SHA-256.
 ///
-/// `cidv1-sha256-<hex>`. Deterministic for given bytes. The version prefix makes
-/// any future identity migration explicit instead of silently changing the
-/// identity of existing objects.
+/// `cidv1-sha256-<hex>`. Deterministic for given bytes. Intended to converge
+/// with Grain's DAG-CBOR multihash CID only if a future architecture decision
+/// exposes compatible object-level primitives. See
+/// `docs/radish-grain-decision.md`; the version prefix makes any migration
+/// explicit.
 public enum RadishCID {
     public static func derive(_ canonicalBytes: Data) -> PayloadCID {
         let digest = SHA256.hash(data: canonicalBytes)

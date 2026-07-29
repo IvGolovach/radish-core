@@ -88,7 +88,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
     public func putPrivateObject(canonicalBytes: Data) throws -> StoredObjectRef {
         let maximumPlaintextBytes = max(0, bundleLimits.maxObjectBytes - Self.sealedObjectOverheadBytes)
         guard canonicalBytes.count <= maximumPlaintextBytes else {
-            throw AdapterError.bundleResourceLimitExceeded(.objectBytes)
+            throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
         }
         let cid = RadishCID.derive(canonicalBytes)
         let capID = Self.randomCapID()
@@ -99,16 +99,16 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         )
         guard let combined = box.combined else { throw AdapterError.decryptionFailed }
         guard combined.count <= bundleLimits.maxObjectBytes else {
-            throw AdapterError.bundleResourceLimitExceeded(.objectBytes)
+            throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
         }
 
         lock.lock()
         defer { lock.unlock() }
         guard objects[capID.value] == nil else {
-            throw AdapterError.capabilityCollision
+            throw SyncBundleError.capabilityCollision
         }
         guard objects.count < bundleLimits.maxObjectCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.objects)
+            throw SyncBundleError.bundleResourceLimitExceeded(.objects)
         }
         var candidateObjects = objects
         candidateObjects[capID.value] = SealedObject(capID: capID, cidLink: cid, combined: combined)
@@ -142,7 +142,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         defer { lock.unlock() }
         let needsNewTombstone = !tombstones.contains(capID.value)
         if needsNewTombstone && tombstones.count >= bundleLimits.maxMetadataEntryCount {
-            throw AdapterError.bundleResourceLimitExceeded(.metadataEntries)
+            throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
         var candidateObjects = objects
         candidateObjects.removeValue(forKey: capID.value)
@@ -175,7 +175,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         }
         let needsNewVoidedEntry = !voided.contains(oldEventRef.value)
         if needsNewVoidedEntry && voided.count >= bundleLimits.maxMetadataEntryCount {
-            throw AdapterError.bundleResourceLimitExceeded(.metadataEntries)
+            throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
         return try appendLocked(
             type: "Correction",
@@ -252,14 +252,14 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         payloadCIDLink: String?
     ) throws {
         guard ledger.count < bundleLimits.maxLedgerEventCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.ledgerEvents)
+            throw SyncBundleError.bundleResourceLimitExceeded(.ledgerEvents)
         }
         let identifiers = [type, supersedes, payloadCIDLink].compactMap { $0 }
         guard identifiers.allSatisfy({ $0.utf8.count <= bundleLimits.maxIdentifierBytes }) else {
-            throw AdapterError.bundleResourceLimitExceeded(.identifierBytes)
+            throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
         }
         guard body.base64EncodedString().utf8.count <= bundleLimits.maxEventBodyEncodedBytes else {
-            throw AdapterError.bundleResourceLimitExceeded(.eventBodyBytes)
+            throw SyncBundleError.bundleResourceLimitExceeded(.eventBodyBytes)
         }
         try ensureAppendCapacity()
     }
@@ -431,12 +431,12 @@ extension LocalGrainAdapter {
         var mergedVoided = voided
         mergedVoided.formUnion(staged.voided)
         guard mergedLedger.count <= bundleLimits.maxLedgerEventCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.ledgerEvents)
+            throw SyncBundleError.bundleResourceLimitExceeded(.ledgerEvents)
         }
         guard mergedVoided.count <= bundleLimits.maxMetadataEntryCount,
             mergedTombstones.count <= bundleLimits.maxMetadataEntryCount
         else {
-            throw AdapterError.bundleResourceLimitExceeded(.metadataEntries)
+            throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
         let mergedNextSeq = max(nextSeq, staged.nextSeq)
         _ = try validateState(
@@ -585,7 +585,7 @@ extension LocalGrainAdapter {
             guard object.capID.utf8.count <= bundleLimits.maxIdentifierBytes,
                 object.cidLink.utf8.count <= bundleLimits.maxIdentifierBytes
             else {
-                throw AdapterError.bundleResourceLimitExceeded(.identifierBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
             }
             guard
                 object.combinedB64.utf8.count
@@ -593,7 +593,7 @@ extension LocalGrainAdapter {
                         forDecodedByteCount: bundleLimits.maxObjectBytes
                     )
             else {
-                throw AdapterError.bundleResourceLimitExceeded(.objectBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
             }
             guard stagedObjects[object.capID] == nil,
                 let combined = Data(base64Encoded: object.combinedB64)
@@ -601,11 +601,11 @@ extension LocalGrainAdapter {
                 throw AdapterError.malformedBundle
             }
             guard combined.count <= bundleLimits.maxObjectBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.objectBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
             }
             let (newTotal, overflow) = cumulativeObjectBytes.addingReportingOverflow(combined.count)
             guard !overflow, newTotal <= bundleLimits.maxCumulativeObjectBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.cumulativeObjectBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.cumulativeObjectBytes)
             }
             cumulativeObjectBytes = newTotal
             let sealed = SealedObject(
@@ -652,51 +652,51 @@ extension LocalGrainAdapter {
 
     private func validateEncodedBundleSize(_ data: Data) throws {
         guard data.count <= bundleLimits.maxEncodedBytes else {
-            throw AdapterError.bundleResourceLimitExceeded(.encodedBytes)
+            throw SyncBundleError.bundleResourceLimitExceeded(.encodedBytes)
         }
     }
 
     private func validatePayloadResources(_ payload: BundlePayload) throws {
         guard payload.objects.count <= bundleLimits.maxObjectCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.objects)
+            throw SyncBundleError.bundleResourceLimitExceeded(.objects)
         }
         guard payload.ledger.count <= bundleLimits.maxLedgerEventCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.ledgerEvents)
+            throw SyncBundleError.bundleResourceLimitExceeded(.ledgerEvents)
         }
         guard payload.voided.count <= bundleLimits.maxMetadataEntryCount,
             payload.tombstones.count <= bundleLimits.maxMetadataEntryCount
         else {
-            throw AdapterError.bundleResourceLimitExceeded(.metadataEntries)
+            throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
 
         for value in payload.voided + payload.tombstones {
             guard value.utf8.count <= bundleLimits.maxIdentifierBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.identifierBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
             }
         }
         for event in payload.ledger {
             let identifiers = [event.type, event.supersedes, event.payloadCIDLink].compactMap { $0 }
             guard identifiers.allSatisfy({ $0.utf8.count <= bundleLimits.maxIdentifierBytes }) else {
-                throw AdapterError.bundleResourceLimitExceeded(.identifierBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
             }
             guard event.bodyB64.utf8.count <= bundleLimits.maxEventBodyEncodedBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.eventBodyBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.eventBodyBytes)
             }
         }
     }
 
     private func validateObjectState(_ candidate: [String: SealedObject]) throws {
         guard candidate.count <= bundleLimits.maxObjectCount else {
-            throw AdapterError.bundleResourceLimitExceeded(.objects)
+            throw SyncBundleError.bundleResourceLimitExceeded(.objects)
         }
         var totalBytes = 0
         for object in candidate.values {
             guard object.combined.count <= bundleLimits.maxObjectBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.objectBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
             }
             let (newTotal, overflow) = totalBytes.addingReportingOverflow(object.combined.count)
             guard !overflow, newTotal <= bundleLimits.maxCumulativeObjectBytes else {
-                throw AdapterError.bundleResourceLimitExceeded(.cumulativeObjectBytes)
+                throw SyncBundleError.bundleResourceLimitExceeded(.cumulativeObjectBytes)
             }
             totalBytes = newTotal
         }
