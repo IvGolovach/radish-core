@@ -49,6 +49,8 @@ jobs:
         run: swift test --disable-sandbox
       - name: Test release configuration
         run: swift test --disable-sandbox -c release
+      - name: Reverify export after SwiftPM build
+        run: Scripts/verify-export.sh --skip-tests --skip-format
 
   linux:
     name: Linux build and test
