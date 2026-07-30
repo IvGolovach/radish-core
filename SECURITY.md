@@ -7,11 +7,15 @@ the first public release, the `main` branch is the only supported version.
 
 ## Report A Vulnerability
 
-Send vulnerability reports privately to:
+While this repository is private, send reports privately to:
 
 ```text
 hello@radish.money
 ```
+
+After this repository is public, prefer GitHub's private vulnerability
+reporting flow under **Security → Advisories → Report a vulnerability**. If that
+option is unavailable, use the same private email address.
 
 Do not open a public issue for a suspected vulnerability. Do not include real
 receipt images, personal grocery histories, production credentials, household
@@ -37,5 +41,6 @@ resource limits, correction or deletion semantics, migration safety, pairing
 payload validation, or an accidental disclosure in this repository.
 
 Issues confined to the private Radish application, a processing provider,
-CloudKit configuration, or the App Store binary may still be reported to the
-same address, but they are outside the guarantees documented by Radish Core.
+cloud transport configuration, or the App Store binary may still be reported
+through the same private channels, but they are outside the properties
+documented by Radish Core.

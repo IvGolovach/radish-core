@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible Radish Core defect using synthetic data.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real receipts, household histories, credentials, or sync
+        secrets. Report suspected vulnerabilities through SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Provide the Radish Core tag or full commit SHA.
+      placeholder: 0.2.0 or a full commit SHA
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include OS, Swift version, and architecture.
+      placeholder: macOS 15, Swift 6.1, arm64
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal synthetic reproduction
+      description: Provide focused steps or a small synthetic test case.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Data safety
+      options:
+        - label: This report contains only synthetic data and no credentials or secrets.
+          required: true

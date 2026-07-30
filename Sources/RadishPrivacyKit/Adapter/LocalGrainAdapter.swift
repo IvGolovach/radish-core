@@ -6,15 +6,35 @@ import Foundation
 
 // swiftlint:disable file_length
 
+/// Failures specific to the concrete local encrypted-store implementation.
+/// The protocol-level ``AdapterError`` remains limited to errors shared by
+/// every ``RadishGrainAdapter`` implementation.
+public enum LocalGrainAdapterError: Error, Equatable, Sendable {
+    /// Household keys are fixed-width protocol material. Accepting a shorter
+    /// or longer value would silently create a different household boundary.
+    case invalidSyncSecretLength(actualBytes: Int)
+    /// The outer bundle was authentic, but a protected ledger body did not
+    /// authenticate under its event id and metadata.
+    case eventBodyAuthenticationFailed(EventRef)
+    /// The same stable event id was presented with different authenticated
+    /// bytes. The merge is rejected atomically instead of choosing a winner.
+    case eventIdentityCollision(EventRef)
+}
+
 /// Local reference implementation of ``RadishGrainAdapter``. It is
 /// self-contained and cross-platform (swift-crypto), so it runs in CI and lets
 /// the product use the real sealed-object contract without a Grain runtime
 /// dependency.
 ///
-/// Envelope semantics are compatible with the Grain-backed implementation:
-/// each object is sealed with AES-256-GCM where key‖nonce =
+/// In this local envelope, each object is sealed with AES-256-GCM where key‖nonce =
 /// HKDF-SHA256(sync_secret, salt = random cap_id, info = label ‖ cid_link).
 /// The CID is a versioned SHA-256 over the caller's canonical bytes.
+///
+/// Ledger event bodies use a separate AES-256-GCM envelope with random event
+/// identities. The outer v2 sequence, type, supersedes, and payload-CID fields
+/// remain authenticated but visible for rolling compatibility. Authenticated
+/// plaintext v2 bodies are migrated deterministically; the byte prefix
+/// `radish-ledger-v1` is therefore reserved as the protected-envelope marker.
 public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
 
     private struct SealedObject {
@@ -23,50 +43,99 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         let combined: Data  // AES-GCM: nonce ‖ ciphertext ‖ tag
     }
 
-    private struct LedgerEvent: Codable {
+    /// The v2 outer event shape intentionally stays unchanged so an older
+    /// Radish build can authenticate and preserve events written by this one.
+    private struct LedgerEvent: Codable, Equatable {
         let seq: UInt64
         let type: String
         let bodyB64: String
         let supersedes: String?
         let payloadCIDLink: String?
+    }
 
-        var syncIdentity: LedgerEventIdentity {
-            LedgerEventIdentity(
-                seq: seq,
-                type: type,
-                bodyB64: bodyB64,
-                supersedes: supersedes,
-                payloadCIDLink: payloadCIDLink
-            )
+    private enum LedgerOrigin: String, Codable {
+        case native
+        case legacyV2 = "legacy-v2"
+
+        var wireByte: UInt8 {
+            switch self {
+            case .native: 0
+            case .legacyV2: 1
+            }
+        }
+
+        init?(wireByte: UInt8) {
+            switch wireByte {
+            case 0: self = .native
+            case 1: self = .legacyV2
+            default: return nil
+            }
         }
     }
 
-    private struct LedgerEventIdentity: Hashable {
+    private struct LedgerEventAAD: Codable {
+        let kind: String
+        let version: Int
+        let eventID: String
+        let origin: LedgerOrigin
         let seq: UInt64
         let type: String
-        let bodyB64: String
         let supersedes: String?
         let payloadCIDLink: String?
+    }
+
+    private struct LedgerEventDescriptor {
+        let eventID: String
+        let origin: LedgerOrigin
+        let seq: UInt64
+        let type: String
+        let supersedes: String?
+        let payloadCIDLink: String?
+    }
+
+    private struct LedgerEventSealingMaterial {
+        let key: SymmetricKey
+        let nonce: AES.GCM.Nonce
+        let nonceData: Data
+    }
+
+    private struct StoredLedgerEvent {
+        let eventID: String
+        let origin: LedgerOrigin
+        let wire: LedgerEvent
+
+        var ref: EventRef { EventRef(LocalGrainAdapter.eventRefPrefix + eventID) }
     }
 
     private let lock = NSLock()
     private let syncSecret: SymmetricKey
     private let bundleLimits: SyncBundleLimits
     private var objects: [String: SealedObject] = [:]
-    private var ledger: [LedgerEvent] = []
+    private var ledger: [StoredLedgerEvent] = []
     private var voided: Set<String> = []
     /// capIDs deleted on this device. Kept so a merge can't resurrect a record
     /// the user removed — a delete wins over a stale copy on the other phone.
     private var tombstones: Set<String> = []
     private var nextSeq: UInt64 = 0
 
-    /// - Parameter syncSecret: 32-byte household secret. Defaults to a fresh
-    ///   random secret for an unpaired local store; pairing supplies the shared
-    ///   household secret.
+    /// Creates an unpaired local store with a fresh 256-bit household secret.
+    public init(bundleLimits: SyncBundleLimits = .default) {
+        self.syncSecret = SymmetricKey(size: .bits256)
+        self.bundleLimits = bundleLimits
+    }
+
+    /// Creates a paired store. Household secrets are protocol material and
+    /// must be exactly 32 bytes; invalid input is rejected before any state is
+    /// created.
     public init(
-        syncSecret: SymmetricKey = SymmetricKey(size: .bits256),
+        syncSecret: SymmetricKey,
         bundleLimits: SyncBundleLimits = .default
-    ) {
+    ) throws {
+        guard syncSecret.bitCount == Self.syncSecretByteCount * 8 else {
+            throw LocalGrainAdapterError.invalidSyncSecretLength(
+                actualBytes: syncSecret.bitCount / 8
+            )
+        }
         self.syncSecret = syncSecret
         self.bundleLimits = bundleLimits
     }
@@ -76,8 +145,13 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
     public convenience init(
         syncSecretData: Data,
         bundleLimits: SyncBundleLimits = .default
-    ) {
-        self.init(
+    ) throws {
+        guard syncSecretData.count == Self.syncSecretByteCount else {
+            throw LocalGrainAdapterError.invalidSyncSecretLength(
+                actualBytes: syncSecretData.count
+            )
+        }
+        try self.init(
             syncSecret: SymmetricKey(data: syncSecretData),
             bundleLimits: bundleLimits
         )
@@ -170,32 +244,49 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
     public func correct(oldEventRef: EventRef, newPayloadCID: PayloadCID) throws -> EventRef {
         lock.lock()
         defer { lock.unlock() }
-        guard ledger.contains(where: { "seq:\($0.seq)" == oldEventRef.value }) else {
+        let resolvedOldEventRef: EventRef
+        if ledger.contains(where: { $0.ref == oldEventRef }) {
+            resolvedOldEventRef = oldEventRef
+        } else if let sequence = Self.legacySequence(from: oldEventRef.value) {
+            let matches = ledger.filter { $0.wire.seq == sequence }
+            guard matches.count == 1, let match = matches.first else {
+                throw AdapterError.unknownEvent(oldEventRef)
+            }
+            resolvedOldEventRef = match.ref
+        } else {
             throw AdapterError.unknownEvent(oldEventRef)
         }
-        let needsNewVoidedEntry = !voided.contains(oldEventRef.value)
+        let needsNewVoidedEntry = !voided.contains(resolvedOldEventRef.value)
         if needsNewVoidedEntry && voided.count >= bundleLimits.maxMetadataEntryCount {
             throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
         return try appendLocked(
             type: "Correction",
             body: Data(),
-            supersedes: oldEventRef.value,
+            supersedes: resolvedOldEventRef.value,
             payloadCIDLink: newPayloadCID.value,
-            voiding: oldEventRef.value
+            voiding: resolvedOldEventRef.value
         )
     }
 
-    /// Non-voided events in append order — the product's view of the ledger.
+    /// Non-voided events in deterministic `(sequence, event id)` order.
     public func activeEvents() -> [EventRef] {
         lock.lock()
         defer { lock.unlock() }
         return
             ledger
-            .map { EventRef("seq:\($0.seq)") }
-            .filter { !voided.contains($0.value) }
+            .filter { event in
+                let exactEventIsVoided = voided.contains(event.ref.value)
+                let legacySequenceIsVoided =
+                    event.origin == .legacyV2
+                    && voided.contains("seq:\(event.wire.seq)")
+                return !exactEventIsVoided && !legacySequenceIsVoided
+            }
+            .map(\.ref)
     }
+}
 
+private extension LocalGrainAdapter {
     private func appendLocked(
         type: String,
         body: Data,
@@ -209,19 +300,26 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
             supersedes: supersedes,
             payloadCIDLink: payloadCIDLink
         )
-        let encodedBody = body.base64EncodedString()
         let seq = nextSeq
         let candidateNextSeq = nextSeq + 1
-        var candidateLedger = ledger
-        candidateLedger.append(
-            LedgerEvent(
+        let eventID = Self.randomEventID()
+        let event = try protectLedgerEvent(
+            descriptor: LedgerEventDescriptor(
+                eventID: eventID,
+                origin: .native,
                 seq: seq,
                 type: type,
-                bodyB64: encodedBody,
                 supersedes: supersedes,
                 payloadCIDLink: payloadCIDLink
-            )
+            ),
+            body: body
         )
+        var candidateLedger = ledger
+        guard !candidateLedger.contains(where: { $0.eventID == eventID }) else {
+            throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+        }
+        candidateLedger.append(event)
+        candidateLedger = Self.sortedLedger(candidateLedger)
         var candidateVoided = voided
         if let eventRefToVoid {
             candidateVoided.insert(eventRefToVoid)
@@ -236,7 +334,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         ledger = candidateLedger
         voided = candidateVoided
         nextSeq = candidateNextSeq
-        return EventRef("seq:\(seq)")
+        return event.ref
     }
 
     private func ensureAppendCapacity() throws {
@@ -322,7 +420,7 @@ extension LocalGrainAdapter {
 
     private struct StagedBundle {
         let objects: [String: SealedObject]
-        let ledger: [LedgerEvent]
+        let ledger: [StoredLedgerEvent]
         let voided: Set<String>
         let nextSeq: UInt64
         let tombstones: Set<String>
@@ -377,7 +475,15 @@ extension LocalGrainAdapter {
         defer { lock.unlock() }
         var mergedObjects = objects
         for (capID, object) in stagedObjects where !tombstones.contains(capID) {
-            mergedObjects[capID] = object
+            if let existing = mergedObjects[capID] {
+                guard existing.cidLink == object.cidLink,
+                    existing.combined == object.combined
+                else {
+                    throw SyncBundleError.capabilityCollision
+                }
+            } else {
+                mergedObjects[capID] = object
+            }
         }
         _ = try validateState(
             objects: mergedObjects,
@@ -419,14 +525,28 @@ extension LocalGrainAdapter {
             mergedObjects.removeValue(forKey: capID)
         }
         for (capID, object) in staged.objects where !mergedTombstones.contains(capID) {
-            mergedObjects[capID] = object
+            if let existing = mergedObjects[capID] {
+                guard existing.cidLink == object.cidLink,
+                    existing.combined == object.combined
+                else {
+                    throw SyncBundleError.capabilityCollision
+                }
+            } else {
+                mergedObjects[capID] = object
+            }
         }
 
-        var mergedLedger = ledger
-        var seenLedgerEvents = Set(mergedLedger.map(\.syncIdentity))
-        for event in staged.ledger where seenLedgerEvents.insert(event.syncIdentity).inserted {
-            mergedLedger.append(event)
+        var mergedByEventID = try Self.ledgerIndexedByEventID(ledger)
+        for event in staged.ledger {
+            if let existing = mergedByEventID[event.eventID] {
+                guard existing.wire == event.wire else {
+                    throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+                }
+            } else {
+                mergedByEventID[event.eventID] = event
+            }
         }
+        let mergedLedger = Self.sortedLedger(Array(mergedByEventID.values))
 
         var mergedVoided = voided
         mergedVoided.formUnion(staged.voided)
@@ -456,7 +576,7 @@ extension LocalGrainAdapter {
 
     private func validateState(
         objects: [String: SealedObject],
-        ledger: [LedgerEvent],
+        ledger: [StoredLedgerEvent],
         voided: Set<String>,
         nextSeq: UInt64,
         tombstones: Set<String>
@@ -469,9 +589,10 @@ extension LocalGrainAdapter {
                 combinedB64: $0.combined.base64EncodedString()
             )
         }.sorted { $0.capID < $1.capID }
+        let canonicalLedger = Self.sortedLedger(ledger)
         let payload = BundlePayload(
             objects: bundleObjects,
-            ledger: ledger,
+            ledger: canonicalLedger.map(\.wire),
             voided: voided.sorted(),
             nextSeq: nextSeq,
             tombstones: tombstones.sorted()
@@ -528,6 +649,226 @@ extension LocalGrainAdapter {
         return plaintext
     }
 
+    // MARK: - Protected ledger events
+
+    private func protectLedgerEvent(
+        descriptor: LedgerEventDescriptor,
+        body: Data
+    ) throws -> StoredLedgerEvent {
+        guard Self.isValidEventID(descriptor.eventID) else { throw AdapterError.malformedBundle }
+        try validateLedgerFields(
+            type: descriptor.type,
+            bodyEncodedBytes: body.base64EncodedString().utf8.count,
+            supersedes: descriptor.supersedes,
+            payloadCIDLink: descriptor.payloadCIDLink,
+            protected: false
+        )
+        let sealingMaterial = try ledgerEventSealingMaterial(eventID: descriptor.eventID)
+        let box = try AES.GCM.seal(
+            body,
+            using: sealingMaterial.key,
+            nonce: sealingMaterial.nonce,
+            authenticating: try ledgerEventAAD(for: descriptor)
+        )
+        guard let combined = box.combined else { throw AdapterError.decryptionFailed }
+        guard let rawEventID = Self.rawEventID(from: descriptor.eventID) else {
+            throw AdapterError.malformedBundle
+        }
+        var envelopeData = Self.protectedLedgerEnvelopeMagic
+        envelopeData.append(descriptor.origin.wireByte)
+        envelopeData.append(rawEventID)
+        envelopeData.append(combined)
+        let wire = LedgerEvent(
+            seq: descriptor.seq,
+            type: descriptor.type,
+            bodyB64: envelopeData.base64EncodedString(),
+            supersedes: descriptor.supersedes,
+            payloadCIDLink: descriptor.payloadCIDLink
+        )
+        try validateLedgerFields(
+            type: descriptor.type,
+            bodyEncodedBytes: wire.bodyB64.utf8.count,
+            supersedes: descriptor.supersedes,
+            payloadCIDLink: descriptor.payloadCIDLink,
+            protected: true
+        )
+        return StoredLedgerEvent(
+            eventID: descriptor.eventID,
+            origin: descriptor.origin,
+            wire: wire
+        )
+    }
+
+    private func stageLedgerEvent(_ wire: LedgerEvent) throws -> StoredLedgerEvent {
+        guard let decodedBody = Data(base64Encoded: wire.bodyB64) else {
+            throw AdapterError.malformedBundle
+        }
+        if decodedBody.starts(with: Self.protectedLedgerEnvelopeMagic) {
+            return try openProtectedLedgerEvent(wire)
+        }
+
+        // Authenticated v2 bundles written by earlier builds carried event
+        // fields in clear text. Map the complete old event to a stable secret
+        // id, then deterministically seal it. Independent devices therefore
+        // produce the same migrated bytes and do not amplify the ledger.
+        try validateLedgerFields(
+            type: wire.type,
+            bodyEncodedBytes: wire.bodyB64.utf8.count,
+            supersedes: wire.supersedes,
+            payloadCIDLink: wire.payloadCIDLink,
+            protected: false
+        )
+        return try protectLedgerEvent(
+            descriptor: LedgerEventDescriptor(
+                eventID: try legacyEventID(for: wire),
+                origin: .legacyV2,
+                seq: wire.seq,
+                type: wire.type,
+                supersedes: wire.supersedes,
+                payloadCIDLink: wire.payloadCIDLink
+            ),
+            body: decodedBody
+        )
+    }
+
+    private func openProtectedLedgerEvent(_ wire: LedgerEvent) throws -> StoredLedgerEvent {
+        try validateLedgerFields(
+            type: wire.type,
+            bodyEncodedBytes: wire.bodyB64.utf8.count,
+            supersedes: wire.supersedes,
+            payloadCIDLink: wire.payloadCIDLink,
+            protected: true
+        )
+        guard let envelopeData = Data(base64Encoded: wire.bodyB64) else {
+            throw AdapterError.malformedBundle
+        }
+        let headerByteCount = Self.protectedLedgerEnvelopeMagic.count + 1 + Self.eventIDByteCount
+        guard envelopeData.count >= headerByteCount + Self.sealedObjectOverheadBytes,
+            envelopeData.starts(with: Self.protectedLedgerEnvelopeMagic)
+        else {
+            throw AdapterError.malformedBundle
+        }
+
+        let originIndex = envelopeData.index(
+            envelopeData.startIndex,
+            offsetBy: Self.protectedLedgerEnvelopeMagic.count
+        )
+        guard let origin = LedgerOrigin(wireByte: envelopeData[originIndex]) else {
+            throw AdapterError.malformedBundle
+        }
+        let eventIDStart = envelopeData.index(after: originIndex)
+        let eventIDEnd = envelopeData.index(eventIDStart, offsetBy: Self.eventIDByteCount)
+        let eventID = envelopeData[eventIDStart..<eventIDEnd]
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let combined = Data(envelopeData[eventIDEnd...])
+
+        let eventRef = EventRef(Self.eventRefPrefix + eventID)
+        let descriptor = LedgerEventDescriptor(
+            eventID: eventID,
+            origin: origin,
+            seq: wire.seq,
+            type: wire.type,
+            supersedes: wire.supersedes,
+            payloadCIDLink: wire.payloadCIDLink
+        )
+        let sealingMaterial = try ledgerEventSealingMaterial(eventID: eventID)
+        do {
+            let box = try AES.GCM.SealedBox(combined: combined)
+            let receivedNonce = box.nonce.withUnsafeBytes { Data($0) }
+            guard receivedNonce == sealingMaterial.nonceData else {
+                throw LocalGrainAdapterError.eventBodyAuthenticationFailed(eventRef)
+            }
+            _ = try AES.GCM.open(
+                box,
+                using: sealingMaterial.key,
+                authenticating: try ledgerEventAAD(for: descriptor)
+            )
+        } catch let error as LocalGrainAdapterError {
+            throw error
+        } catch {
+            throw LocalGrainAdapterError.eventBodyAuthenticationFailed(eventRef)
+        }
+        return StoredLedgerEvent(eventID: eventID, origin: origin, wire: wire)
+    }
+
+    private func validateLedgerFields(
+        type: String,
+        bodyEncodedBytes: Int,
+        supersedes: String?,
+        payloadCIDLink: String?,
+        protected: Bool
+    ) throws {
+        let identifiers = [type, supersedes, payloadCIDLink].compactMap { $0 }
+        guard identifiers.allSatisfy({ $0.utf8.count <= bundleLimits.maxIdentifierBytes }) else {
+            throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
+        }
+        let maximumBodyBytes =
+            protected
+            ? Self.maximumProtectedEventBodyEncodedBytes(bundleLimits.maxEventBodyEncodedBytes)
+            : bundleLimits.maxEventBodyEncodedBytes
+        guard bodyEncodedBytes <= maximumBodyBytes else {
+            throw SyncBundleError.bundleResourceLimitExceeded(.eventBodyBytes)
+        }
+    }
+
+    private func legacyEventID(for wire: LedgerEvent) throws -> String {
+        let canonical = try Self.canonicalEncoder().encode(wire)
+        let digest = HMAC<SHA256>.authenticationCode(
+            for: canonical,
+            using: legacyEventIdentityKey()
+        )
+        return Data(digest).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func legacyEventIdentityKey() -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: syncSecret,
+            salt: Data("radish/ledger/legacy-event-id/salt/v1".utf8),
+            info: Data("radish/ledger/legacy-event-id/key/v1".utf8),
+            outputByteCount: 32
+        )
+    }
+
+    private func ledgerEventSealingMaterial(
+        eventID: String
+    ) throws -> LedgerEventSealingMaterial {
+        let salt = Data(eventID.utf8)
+        let key = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: syncSecret,
+            salt: salt,
+            info: Data("radish/ledger/event/key/v1".utf8),
+            outputByteCount: 32
+        )
+        let nonceKey = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: syncSecret,
+            salt: salt,
+            info: Data("radish/ledger/event/nonce/v1".utf8),
+            outputByteCount: 12
+        )
+        let nonceData = nonceKey.withUnsafeBytes { Data($0) }
+        return LedgerEventSealingMaterial(
+            key: key,
+            nonce: try AES.GCM.Nonce(data: nonceData),
+            nonceData: nonceData
+        )
+    }
+
+    private func ledgerEventAAD(for descriptor: LedgerEventDescriptor) throws -> Data {
+        try Self.canonicalEncoder().encode(
+            LedgerEventAAD(
+                kind: Self.protectedLedgerEnvelopeKind,
+                version: Self.protectedLedgerEnvelopeVersion,
+                eventID: descriptor.eventID,
+                origin: descriptor.origin,
+                seq: descriptor.seq,
+                type: descriptor.type,
+                supersedes: descriptor.supersedes,
+                payloadCIDLink: descriptor.payloadCIDLink
+            )
+        )
+    }
+
     private func stageAuthenticatedBundle(_ data: Data) throws -> StagedBundle {
         try stage(decodedAuthenticatedPayload(from: data))
     }
@@ -569,9 +910,21 @@ extension LocalGrainAdapter {
             throw AdapterError.malformedBundle
         }
 
+        var stagedByEventID: [String: StoredLedgerEvent] = [:]
+        for wireEvent in bundle.ledger {
+            let event = try stageLedgerEvent(wireEvent)
+            if let existing = stagedByEventID[event.eventID] {
+                guard existing.wire == event.wire else {
+                    throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+                }
+            } else {
+                stagedByEventID[event.eventID] = event
+            }
+        }
+        let stagedLedger = Self.sortedLedger(Array(stagedByEventID.values))
         return StagedBundle(
             objects: stagedObjects,
-            ledger: bundle.ledger,
+            ledger: stagedLedger,
             voided: Set(bundle.voided),
             nextSeq: bundle.nextSeq,
             tombstones: Set(bundle.tombstones)
@@ -679,7 +1032,12 @@ extension LocalGrainAdapter {
             guard identifiers.allSatisfy({ $0.utf8.count <= bundleLimits.maxIdentifierBytes }) else {
                 throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
             }
-            guard event.bodyB64.utf8.count <= bundleLimits.maxEventBodyEncodedBytes else {
+            guard
+                event.bodyB64.utf8.count
+                    <= Self.maximumProtectedEventBodyEncodedBytes(
+                        bundleLimits.maxEventBodyEncodedBytes
+                    )
+            else {
                 throw SyncBundleError.bundleResourceLimitExceeded(.eventBodyBytes)
             }
         }
@@ -730,6 +1088,15 @@ extension LocalGrainAdapter {
 
     private static let bundleFormatVersion = 2
     private static let sealedObjectOverheadBytes = 28
+    private static let syncSecretByteCount = 32
+    private static let protectedLedgerEnvelopeVersion = 1
+    private static let protectedLedgerEnvelopeKind = "radish-ledger-event"
+    private static let protectedLedgerEnvelopeMagic = Data("radish-ledger-v1".utf8)
+    private static let eventIDByteCount = 32
+    private static let eventRefPrefix = "evt-v1-"
+    /// Magic + origin + event id + AES-GCM nonce/tag. Depending on Base64
+    /// alignment, protecting an old body adds no more than this many bytes.
+    private static let protectedEventMaximumEncodedOverhead = 104
 
     /// Additional authenticated data binding a sealed blob to its capability and
     /// content id, so a ciphertext can't be relabeled or moved to another slot
@@ -742,6 +1109,76 @@ extension LocalGrainAdapter {
         let raw = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         return CapID("cap-" + raw.map { String(format: "%02x", $0) }.joined())
     }
+
+    private static func randomEventID() -> String {
+        SymmetricKey(size: .bits256)
+            .withUnsafeBytes { Data($0) }
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func isValidEventID(_ value: String) -> Bool {
+        value.utf8.count == 64
+            && value.utf8.allSatisfy { byte in
+                (48...57).contains(byte) || (97...102).contains(byte)
+            }
+    }
+
+    private static func rawEventID(from value: String) -> Data? {
+        guard isValidEventID(value) else { return nil }
+        let bytes = Array(value.utf8)
+        var raw = Data(capacity: eventIDByteCount)
+        for index in stride(from: 0, to: bytes.count, by: 2) {
+            guard let high = hexNibble(bytes[index]),
+                let low = hexNibble(bytes[index + 1])
+            else {
+                return nil
+            }
+            raw.append((high << 4) | low)
+        }
+        return raw
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: byte - 48
+        case 97...102: byte - 87
+        default: nil
+        }
+    }
+
+    private static func maximumProtectedEventBodyEncodedBytes(_ legacyMaximum: Int) -> Int {
+        let (maximum, overflow) = legacyMaximum.addingReportingOverflow(
+            protectedEventMaximumEncodedOverhead
+        )
+        return overflow ? Int.max : maximum
+    }
+
+    private static func sortedLedger(_ events: [StoredLedgerEvent]) -> [StoredLedgerEvent] {
+        events.sorted {
+            if $0.wire.seq != $1.wire.seq { return $0.wire.seq < $1.wire.seq }
+            return $0.eventID < $1.eventID
+        }
+    }
+
+    private static func ledgerIndexedByEventID(
+        _ events: [StoredLedgerEvent]
+    ) throws -> [String: StoredLedgerEvent] {
+        var indexed: [String: StoredLedgerEvent] = [:]
+        for event in events {
+            guard indexed[event.eventID] == nil else {
+                throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+            }
+            indexed[event.eventID] = event
+        }
+        return indexed
+    }
+
+    private static func legacySequence(from value: String) -> UInt64? {
+        guard value.hasPrefix("seq:") else { return nil }
+        return UInt64(value.dropFirst("seq:".count))
+    }
+
 }
 
 public extension LocalGrainAdapter {

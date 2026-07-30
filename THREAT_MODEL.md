@@ -32,6 +32,7 @@ environment.
 
 - Modified ciphertext, nonce, tag, capability ID, or content ID.
 - Modified authenticated bundle metadata.
+- Modified protected ledger body, event identity, or event metadata.
 - Object omission, injected tombstones, voided events, or sequence changes.
 - A malformed object attempting to partially apply otherwise valid metadata.
 
@@ -39,6 +40,9 @@ environment.
 
 - A stale synchronized bundle attempting to restore a locally deleted record.
 - Duplicate imports attempting to amplify ledger entries.
+- Concurrent devices independently creating the same sequence number.
+- The same event or capability identity being presented with conflicting
+  authenticated content.
 
 ### Downgrade And Migration
 
@@ -72,7 +76,11 @@ Limits are enforced before expensive decoding or before state is mutated.
   and content identity through additional authenticated data.
 - HMAC-SHA-256 authenticates the complete current sync-bundle payload before it
   is staged.
+- AES-256-GCM protects each ledger event body and binds it to a random event ID
+  plus its visible outer metadata.
 - Import, replacement, and migration validate data before committing state.
+- Ledger merge is deterministic by event identity, and conflicting identities
+  fail before mutation.
 - Tombstones win over stale object copies.
 - Pairing payloads are deterministic for stable QR rendering, versioned, and
   time-bounded.
@@ -98,3 +106,9 @@ holder of the correct household secret can reintroduce a valid sealed legacy
 object unless a current local tombstone already suppresses it. Application
 security still depends on correct key storage, participant authorization, and
 use of these APIs.
+
+For rolling v2 compatibility, ledger sequence, type, supersedes, and payload-CID
+link fields remain visible even though the body is encrypted. Historical
+authenticated plaintext event bodies beginning with the reserved
+`radish-ledger-v1` marker are not accepted as legacy bodies; known Radish
+product bodies were structured JSON and do not use that prefix.

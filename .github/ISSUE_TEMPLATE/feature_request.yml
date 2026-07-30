@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a focused improvement inside the documented package boundary.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Radish Core does not include app UI, OCR, cloud configuration,
+        subscriptions, or paywalls. See CONTRIBUTING.md for the supported scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What concrete package-level problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the smallest useful API or behavior change.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and compatibility effects
+      description: Note trust-boundary, wire-format, migration, or API implications.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

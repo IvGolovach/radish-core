@@ -1,3 +1,7 @@
+.github/ISSUE_TEMPLATE/bug_report.yml
+.github/ISSUE_TEMPLATE/config.yml
+.github/ISSUE_TEMPLATE/feature_request.yml
+.github/PULL_REQUEST_TEMPLATE.md
 .github/workflows/ci.yml
 .gitignore
 .radish-core-export
@@ -29,6 +33,7 @@ Sources/RadishPrivacyKit/SaltedHash.swift
 THREAT_MODEL.md
 Tests/RadishPairingTests/PairingTests.swift
 Tests/RadishPrivacyKitTests/LocalGrainAdapterTests.swift
+Tests/RadishPrivacyKitTests/PublicAPIUsageTests.swift
 Tests/RadishPrivacyKitTests/RadishPrivacyKitTests.swift
 VERSION
 docs/radish-grain-decision.md
