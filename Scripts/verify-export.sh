@@ -56,8 +56,11 @@ if [[ "$source_tree_state" != "clean" ]]; then
     || fail "publishable exports must record a clean source tree"
 fi
 
-if find . -type l -print -quit | grep -q .; then
-  fail "symbolic links are not allowed in Radish Core"
+if find . \
+  \( -path './.build' -o -path './.swiftpm' \) -type d -prune -o \
+  -type l -print -quit \
+  | grep -q .; then
+  fail "symbolic links are not allowed outside generated SwiftPM state"
 fi
 
 actual_scope="$(mktemp)"

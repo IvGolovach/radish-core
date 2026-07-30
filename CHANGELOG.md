@@ -39,6 +39,8 @@ The changes below are planned for the first public tag, `0.2.0`.
 - Add deterministic export scope, source revision, file hashes, privacy
   boundary, threat model, security policy, macOS and Linux CI, and a tested
   public-API example.
+- Keep export verification repeatable after SwiftPM creates generated build
+  symlinks, while continuing to reject symlinks outside generated state.
 
 The `0.2.0` tag will be created only after the final public commit and release
 checks are complete. Earlier version numbers were internal development
