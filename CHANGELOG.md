@@ -2,7 +2,9 @@
 
 Radish Core follows [Semantic Versioning](https://semver.org/).
 
-## 0.2.0 - 2026-07-26
+## Unreleased
+
+The changes below are planned for the first public tag, `0.2.0`.
 
 ### Security
 
@@ -12,14 +14,32 @@ Radish Core follows [Semantic Versioning](https://semver.org/).
 - Add encoded-size, item-count, identifier, event-body, per-object, and
   cumulative-object resource limits.
 - Preserve the original ledger event when a correction cannot be appended.
+- Require household sync secrets to be exactly 32 bytes.
+- Protect ledger event bodies with AES-256-GCM while retaining the authenticated
+  outer v2 shape for rolling compatibility.
+- Replace sequence-only event identity with random stable event references so
+  concurrent devices converge without losing or correcting the wrong event.
+- Deterministically migrate authenticated plaintext v2 events and reject event
+  or capability identity conflicts before mutation.
+
+### Compatibility
+
+- `LocalGrainAdapter(syncSecret:)` and `init(syncSecretData:)` now throw for
+  invalid key lengths.
+- `EventRef` values are opaque `evt-v1-...` identities instead of `seq:...`.
+  Legacy sequence void markers are retained only for migrated v2 events.
+- The outer sync bundle remains version 2 so earlier clients can authenticate,
+  preserve, merge, and re-export protected event bodies. Earlier clients cannot
+  precisely correct a new opaque event reference.
 
 ### Repository
 
-- Publish `RadishPrivacyKit` and `RadishPairing` as one auditable Swift package.
+- Prepare `RadishPrivacyKit` and `RadishPairing` as one inspectable Swift
+  package.
 - Add deterministic export scope, source revision, file hashes, privacy
-  boundary, threat model, security policy, and CI verification.
+  boundary, threat model, security policy, macOS and Linux CI, and a tested
+  public-API example.
 
-## 0.1.0
-
-- Initial sealed-object, authenticated sync-bundle, deletion, correction, and
-  household pairing implementation.
+The `0.2.0` tag will be created only after the final public commit and release
+checks are complete. Earlier version numbers were internal development
+identifiers, not public releases.

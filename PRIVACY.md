@@ -1,22 +1,24 @@
 # Privacy Boundary
 
-Radish Core makes one narrow product boundary auditable: how reviewed household
-receipt records are identified, sealed, synchronized, corrected, deleted, and
-paired between devices.
+Radish Core makes one narrow implementation boundary inspectable: how opaque
+record bytes supplied by an integrating application are identified, sealed,
+synchronized, corrected, deleted, and paired between devices.
 
 ## Data Covered By This Repository
 
-- Canonical record bytes supplied to `RadishPrivacyKit` after application-level
-  review.
+- Canonical record bytes explicitly supplied to `RadishPrivacyKit`.
 - Deterministic content identities derived from those bytes.
 - Random capability identifiers and AES-256-GCM sealed objects.
 - Authenticated sync-bundle import, export, replacement, and constrained legacy
   migration.
-- Append-only correction events, voided-event state, and deletion tombstones.
+- AES-256-GCM-protected ledger event bodies, random event identities,
+  append-only correction events, voided-event state, and deletion tombstones.
 - Versioned, expiring household QR pairing payloads.
 
-The core receives opaque bytes. It does not know the semantic fields inside a
-receipt record and does not contact a network service.
+The package receives opaque bytes. It does not know the semantic fields inside
+a receipt record and contains no network client. It cannot observe or constrain
+networking, storage, logging, or analytics performed elsewhere by an integrating
+application.
 
 ## Data Not Covered By This Repository
 
@@ -42,9 +44,16 @@ Content IDs are deterministic. They provide integrity and deduplication, not
 confidentiality. Capability IDs are random so storage references do not expose
 the content identity directly.
 
+Ledger event bodies are encrypted. For rolling v2 compatibility, the outer
+`seq`, `type`, `supersedes`, and `payloadCIDLink` fields remain authenticated but
+visible. Integrations must treat those fields as metadata and keep confidential
+values in the protected body or sealed objects. The protected event-envelope
+prefix is reserved and documented by `LocalGrainAdapter`.
+
 ## Honest Open-Source Claim
 
-Reviewing this source can establish how the exported core behaves and whether
-its tests cover the documented properties. It cannot establish that a shipped
-binary was built from this commit, that every surrounding application path uses
-the core correctly, or that a third-party provider has zero retention.
+Reviewing this source can establish how the published package behaves and
+whether its tests cover the documented properties. It is not an independent
+audit, and it cannot establish that a shipped binary was built from a tagged
+commit, that every surrounding application path uses the package correctly, or
+that a third-party provider has zero retention.

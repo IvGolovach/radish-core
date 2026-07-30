@@ -6,7 +6,7 @@ import XCTest
 
 @testable import RadishPrivacyKit
 
-// swiftlint:disable file_length
+// swiftlint:disable file_length type_body_length
 
 private struct LegacyBundleView: Decodable {
     struct Object: Decodable {
@@ -17,7 +17,551 @@ private struct LegacyBundleView: Decodable {
     let nextSeq: UInt64
 }
 
+/// Frozen copy of the build-89 v2 manifest behavior at private source revision
+/// `e87e57c72eca69b18b4358c2f090b7c4cf64796d`. It deliberately treats event
+/// bodies as opaque strings and keys identity by the complete wire event,
+/// matching the client that must survive a rolling upgrade.
+private struct FrozenV2Client {
+    private struct Object: Codable, Hashable {
+        let capID: String
+        let cidLink: String
+        let combinedB64: String
+    }
+
+    private struct Event: Codable, Hashable {
+        let seq: UInt64
+        let type: String
+        let bodyB64: String
+        let supersedes: String?
+        let payloadCIDLink: String?
+    }
+
+    private struct Payload: Codable {
+        let objects: [Object]
+        let ledger: [Event]
+        let voided: [String]
+        let nextSeq: UInt64
+        let tombstones: [String]
+    }
+
+    private struct Bundle: Codable {
+        let version: Int
+        let objects: [Object]
+        let ledger: [Event]
+        let voided: [String]
+        let nextSeq: UInt64
+        let tombstones: [String]
+        let authenticationTagB64: String
+
+        var payload: Payload {
+            Payload(
+                objects: objects,
+                ledger: ledger,
+                voided: voided,
+                nextSeq: nextSeq,
+                tombstones: tombstones
+            )
+        }
+    }
+
+    private let secretData: Data
+    private var objects: [String: Object] = [:]
+    private var ledger: [Event] = []
+    private var voided: Set<String> = []
+    private var nextSeq: UInt64 = 0
+    private var tombstones: Set<String> = []
+
+    init(secretData: Data) {
+        self.secretData = secretData
+    }
+
+    mutating func importBundle(_ data: Data) throws {
+        let incoming = try verifiedBundle(data)
+        for object in incoming.objects where !tombstones.contains(object.capID) {
+            objects[object.capID] = object
+        }
+        var identities = Set(ledger)
+        for event in incoming.ledger where identities.insert(event).inserted {
+            ledger.append(event)
+        }
+        voided.formUnion(incoming.voided)
+        tombstones.formUnion(incoming.tombstones)
+        for tombstone in tombstones {
+            objects.removeValue(forKey: tombstone)
+        }
+        nextSeq = max(nextSeq, incoming.nextSeq)
+    }
+
+    func exportBundle() throws -> Data {
+        let payload = Payload(
+            objects: objects.values.sorted { $0.capID < $1.capID },
+            ledger: ledger,
+            voided: voided.sorted(),
+            nextSeq: nextSeq,
+            tombstones: tombstones.sorted()
+        )
+        let payloadData = try Self.encoder().encode(payload)
+        let bundle = Bundle(
+            version: 2,
+            objects: payload.objects,
+            ledger: payload.ledger,
+            voided: payload.voided,
+            nextSeq: payload.nextSeq,
+            tombstones: payload.tombstones,
+            authenticationTagB64: authenticationTag(for: payloadData).base64EncodedString()
+        )
+        return try Self.encoder().encode(bundle)
+    }
+
+    private func verifiedBundle(_ data: Data) throws -> Bundle {
+        let bundle = try JSONDecoder().decode(Bundle.self, from: data)
+        guard bundle.version == 2,
+            let receivedTag = Data(base64Encoded: bundle.authenticationTagB64),
+            HMAC<SHA256>.isValidAuthenticationCode(
+                receivedTag,
+                authenticating: try Self.encoder().encode(bundle.payload),
+                using: authenticationKey()
+            )
+        else {
+            throw AdapterError.bundleAuthenticationFailed
+        }
+        return bundle
+    }
+
+    private func authenticationTag(for data: Data) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: data, using: authenticationKey()))
+    }
+
+    private func authenticationKey() -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: secretData),
+            salt: Data("radish/sync-bundle/salt/v2".utf8),
+            info: Data("radish/sync-bundle/auth/v2".utf8),
+            outputByteCount: 32
+        )
+    }
+
+    private static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+}
+
 final class LocalGrainAdapterTests: XCTestCase {
+
+    func testRejectsHouseholdSecretsThatAreNotExactly32Bytes() {
+        for byteCount in [0, 1, 31, 33, 64] {
+            XCTAssertThrowsError(
+                try LocalGrainAdapter(syncSecretData: Data(repeating: 0xA5, count: byteCount)),
+                "accepted a \(byteCount)-byte household secret"
+            )
+        }
+    }
+
+    func testConcurrentDeviceEventsConvergeAndCorrectionRemainsScoped() throws {
+        let secret = SymmetricKey(size: .bits256)
+        let deviceA = try LocalGrainAdapter(syncSecret: secret)
+        let deviceB = try LocalGrainAdapter(syncSecret: secret)
+        let identicalBody = Data("same receipt marker".utf8)
+        let eventA = try deviceA.appendPrivateEvent(type: "PurchaseAppend", body: identicalBody)
+        let eventB = try deviceB.appendPrivateEvent(type: "PurchaseAppend", body: identicalBody)
+
+        XCTAssertNotEqual(eventA, eventB)
+
+        try deviceA.importSyncBundle(deviceB.exportSyncBundle())
+        try deviceB.importSyncBundle(deviceA.exportSyncBundle())
+
+        XCTAssertEqual(try deviceA.exportSyncBundle(), try deviceB.exportSyncBundle())
+        XCTAssertEqual(Set(deviceA.activeEvents()), Set([eventA, eventB]))
+        XCTAssertEqual(Set(deviceB.activeEvents()), Set([eventA, eventB]))
+
+        let replacement = try deviceA.putPrivateObject(canonicalBytes: Data("replacement".utf8))
+        let correction = try deviceA.correct(oldEventRef: eventA, newPayloadCID: replacement.payloadCID)
+
+        XCTAssertEqual(Set(deviceA.activeEvents()), Set([eventB, correction]))
+
+        try deviceB.importSyncBundle(deviceA.exportSyncBundle())
+        try deviceA.importSyncBundle(deviceB.exportSyncBundle())
+        XCTAssertEqual(Set(deviceB.activeEvents()), Set([eventB, correction]))
+        XCTAssertEqual(try deviceA.exportSyncBundle(), try deviceB.exportSyncBundle())
+    }
+
+    func testThreeWayEventMergeIsOrderIndependent() throws {
+        let secret = SymmetricKey(size: .bits256)
+        let sourceBundles = try ["a", "b", "c"].map { value in
+            let source = try LocalGrainAdapter(syncSecret: secret)
+            _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data(value.utf8))
+            return try source.exportSyncBundle()
+        }
+        let importOrders = [
+            [0, 1, 2],
+            [2, 0, 1],
+            [1, 2, 0]
+        ]
+
+        let mergedBundles = try importOrders.map { order in
+            let target = try LocalGrainAdapter(syncSecret: secret)
+            for index in order {
+                try target.importSyncBundle(sourceBundles[index])
+            }
+            return try target.exportSyncBundle()
+        }
+
+        XCTAssertEqual(Set(mergedBundles).count, 1)
+    }
+
+    func testExportedLedgerDoesNotContainPlaintextOrBase64EventBody() throws {
+        let secretData = Data(repeating: 0x5A, count: 32)
+        let adapter = try LocalGrainAdapter(syncSecretData: secretData)
+        let privateBody = Data("2026-07-29|825|1299,499|private-store".utf8)
+
+        _ = try adapter.appendPrivateEvent(type: "PurchaseAppend", body: privateBody)
+        let bundle = try adapter.exportSyncBundle()
+        let encodedBundle = try XCTUnwrap(String(data: bundle, encoding: .utf8))
+
+        XCTAssertFalse(
+            encodedBundle.contains(try XCTUnwrap(String(bytes: privateBody, encoding: .utf8)))
+        )
+        XCTAssertFalse(encodedBundle.contains(privateBody.base64EncodedString()))
+    }
+
+    func testAuthenticatedPlaintextV2LedgerMigratesDeterministically() throws {
+        let secretData = Data(repeating: 0x61, count: 32)
+        let seed = try LocalGrainAdapter(syncSecretData: secretData)
+        let privateBody = Data("legacy-private-body".utf8)
+        let legacyBundle = try Self.resignedJSON(
+            seed.exportSyncBundle(),
+            secretData: secretData
+        ) {
+            $0["ledger"] = [
+                [
+                    "seq": 0,
+                    "type": "PurchaseAppend",
+                    "bodyB64": privateBody.base64EncodedString()
+                ]
+            ]
+            $0["nextSeq"] = 1
+        }
+
+        let deviceA = try LocalGrainAdapter(syncSecretData: secretData)
+        let deviceB = try LocalGrainAdapter(syncSecretData: secretData)
+        try deviceA.replaceSyncBundle(legacyBundle)
+        try deviceB.replaceSyncBundle(legacyBundle)
+
+        let migratedA = try deviceA.exportSyncBundle()
+        let migratedB = try deviceB.exportSyncBundle()
+        XCTAssertEqual(migratedA, migratedB)
+        XCTAssertEqual(deviceA.activeEvents(), deviceB.activeEvents())
+        XCTAssertTrue(try XCTUnwrap(deviceA.activeEvents().first).value.hasPrefix("evt-v1-"))
+        XCTAssertFalse(
+            try XCTUnwrap(String(data: migratedA, encoding: .utf8))
+                .contains(privateBody.base64EncodedString()))
+    }
+
+    func testLegacySequenceVoidAppliesToEveryCollidingLegacyEventOnly() throws {
+        let secretData = Data(repeating: 0x62, count: 32)
+        let seed = try LocalGrainAdapter(syncSecretData: secretData)
+        let legacyBundle = try Self.resignedJSON(
+            seed.exportSyncBundle(),
+            secretData: secretData
+        ) {
+            $0["ledger"] = [
+                ["seq": 0, "type": "PurchaseAppend", "bodyB64": Data("a".utf8).base64EncodedString()],
+                ["seq": 0, "type": "PurchaseAppend", "bodyB64": Data("b".utf8).base64EncodedString()]
+            ]
+            $0["voided"] = ["seq:0"]
+            $0["nextSeq"] = 1
+        }
+
+        let migrated = try LocalGrainAdapter(syncSecretData: secretData)
+        try migrated.replaceSyncBundle(legacyBundle)
+        XCTAssertTrue(migrated.activeEvents().isEmpty)
+
+        let native = try migrated.appendPrivateEvent(type: "PurchaseAppend", body: Data("c".utf8))
+        XCTAssertEqual(migrated.activeEvents(), [native])
+    }
+
+    func testLegacySequenceVoidRemainsConvergentWhenCollidingEventArrivesLater() throws {
+        let secretData = Data(repeating: 0x6A, count: 32)
+        let seed = try LocalGrainAdapter(syncSecretData: secretData)
+        let emptyBundle = try seed.exportSyncBundle()
+        let eventA: [String: Any] = [
+            "seq": 0,
+            "type": "PurchaseAppend",
+            "bodyB64": Data("a".utf8).base64EncodedString()
+        ]
+        let eventB: [String: Any] = [
+            "seq": 0,
+            "type": "PurchaseAppend",
+            "bodyB64": Data("b".utf8).base64EncodedString()
+        ]
+        let bundleA = try Self.resignedJSON(emptyBundle, secretData: secretData) {
+            $0["ledger"] = [eventA]
+            $0["voided"] = ["seq:0"]
+            $0["nextSeq"] = 1
+        }
+        let bundleB = try Self.resignedJSON(emptyBundle, secretData: secretData) {
+            $0["ledger"] = [eventB]
+            $0["nextSeq"] = 1
+        }
+        let combinedBundle = try Self.resignedJSON(emptyBundle, secretData: secretData) {
+            $0["ledger"] = [eventA, eventB]
+            $0["voided"] = ["seq:0"]
+            $0["nextSeq"] = 1
+        }
+
+        let lateMerge = try LocalGrainAdapter(syncSecretData: secretData)
+        try lateMerge.replaceSyncBundle(bundleA)
+        try lateMerge.importSyncBundle(bundleB)
+
+        let earlyMerge = try LocalGrainAdapter(syncSecretData: secretData)
+        try earlyMerge.replaceSyncBundle(combinedBundle)
+
+        XCTAssertTrue(lateMerge.activeEvents().isEmpty)
+        XCTAssertTrue(earlyMerge.activeEvents().isEmpty)
+        XCTAssertEqual(try lateMerge.exportSyncBundle(), try earlyMerge.exportSyncBundle())
+    }
+
+    func testProtectedLedgerTamperingFailsBeforeMutationEvenWithValidOuterHMAC() throws {
+        let secretData = Data(repeating: 0x63, count: 32)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
+        _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("private".utf8))
+        let tampered = try Self.resignedJSON(
+            source.exportSyncBundle(),
+            secretData: secretData
+        ) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]],
+                var encoded = ledger.first?["bodyB64"] as? String,
+                var body = Data(base64Encoded: encoded), !body.isEmpty
+            else { return }
+            body[body.index(before: body.endIndex)] ^= 0xFF
+            encoded = body.base64EncodedString()
+            ledger[0]["bodyB64"] = encoded
+            json["ledger"] = ledger
+        }
+
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
+        let healthy = try target.appendPrivateEvent(type: "Healthy", body: Data())
+        let before = try target.exportSyncBundle()
+        XCTAssertThrowsError(try target.importSyncBundle(tampered)) { error in
+            XCTAssertTrue(error is LocalGrainAdapterError)
+        }
+        XCTAssertEqual(target.activeEvents(), [healthy])
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+    }
+
+    func testProtectedLedgerMetadataTamperingFailsBeforeMutation() throws {
+        let secretData = Data(repeating: 0x6B, count: 32)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
+        _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("private".utf8))
+        let bundle = try source.exportSyncBundle()
+
+        let changedSequence = try Self.resignedJSON(bundle, secretData: secretData) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]] else { return }
+            ledger[0]["seq"] = 1
+            json["ledger"] = ledger
+            json["nextSeq"] = 2
+        }
+        let changedType = try Self.resignedJSON(bundle, secretData: secretData) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]] else { return }
+            ledger[0]["type"] = "Other"
+            json["ledger"] = ledger
+        }
+        let changedSupersedes = try Self.resignedJSON(bundle, secretData: secretData) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]] else { return }
+            ledger[0]["supersedes"] = "evt-v1-" + String(repeating: "0", count: 64)
+            json["ledger"] = ledger
+        }
+        let changedPayloadLink = try Self.resignedJSON(bundle, secretData: secretData) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]] else { return }
+            ledger[0]["payloadCIDLink"] = "cidv1-sha256-" + String(repeating: "0", count: 64)
+            json["ledger"] = ledger
+        }
+
+        for tampered in [changedSequence, changedType, changedSupersedes, changedPayloadLink] {
+            let target = try LocalGrainAdapter(syncSecretData: secretData)
+            let healthy = try target.appendPrivateEvent(type: "Healthy", body: Data())
+            let before = try target.exportSyncBundle()
+
+            XCTAssertThrowsError(try target.importSyncBundle(tampered)) { error in
+                XCTAssertTrue(error is LocalGrainAdapterError)
+            }
+            XCTAssertEqual(target.activeEvents(), [healthy])
+            XCTAssertEqual(try target.exportSyncBundle(), before)
+        }
+    }
+
+    func testValidConflictingEventIdentityIsRejectedAtomically() throws {
+        let secretData = Data(repeating: 0x6C, count: 32)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
+        _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("original".utf8))
+        let original = try source.exportSyncBundle()
+        let eventID = try Self.firstProtectedEventID(in: original)
+        let conflictingBody = try Self.protectedEventBody(
+            secretData: secretData,
+            eventID: eventID,
+            seq: 0,
+            type: "Conflicting",
+            body: Data("different".utf8)
+        )
+        let conflicting = try Self.resignedJSON(original, secretData: secretData) { json in
+            guard var ledger = json["ledger"] as? [[String: Any]] else { return }
+            ledger[0]["type"] = "Conflicting"
+            ledger[0]["bodyB64"] = conflictingBody
+            json["ledger"] = ledger
+        }
+
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
+        try target.replaceSyncBundle(original)
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(try target.importSyncBundle(conflicting)) { error in
+            XCTAssertEqual(
+                error as? LocalGrainAdapterError,
+                .eventIdentityCollision(EventRef("evt-v1-" + eventID))
+            )
+        }
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+    }
+
+    func testLegacyObjectCapabilityCollisionIsRejectedAtomically() throws {
+        let secretData = Data(repeating: 0x6D, count: 32)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
+        let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
+        let before = try target.exportSyncBundle()
+        let incomingBytes = Data("different".utf8)
+        let incomingCID = RadishCID.derive(incomingBytes)
+        let incomingCombined = try Self.sealedObjectBody(
+            secretData: secretData,
+            capID: healthy.capID,
+            cid: incomingCID,
+            body: incomingBytes
+        )
+        let legacyConflict = Self.mutatingJSON(Self.legacyJSON(from: before)) { json in
+            json["objects"] = [
+                [
+                    "capID": healthy.capID.value,
+                    "cidLink": incomingCID.value,
+                    "combinedB64": incomingCombined.base64EncodedString()
+                ]
+            ]
+        }
+
+        XCTAssertThrowsError(try target.importLegacySyncBundle(legacyConflict)) { error in
+            XCTAssertEqual(error as? SyncBundleError, .capabilityCollision)
+        }
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+        XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
+    }
+
+    func testFrozenOldV2ClientAuthenticatesMergesAndReexportsProtectedLedger() throws {
+        let secretData = Data(repeating: 0x64, count: 32)
+        let sourceA = try LocalGrainAdapter(syncSecretData: secretData)
+        let sourceB = try LocalGrainAdapter(syncSecretData: secretData)
+        let eventA = try sourceA.appendPrivateEvent(type: "PurchaseAppend", body: Data("a".utf8))
+        let eventB = try sourceB.appendPrivateEvent(type: "PurchaseAppend", body: Data("b".utf8))
+
+        var oldClient = FrozenV2Client(secretData: secretData)
+        try oldClient.importBundle(sourceA.exportSyncBundle())
+        try oldClient.importBundle(sourceB.exportSyncBundle())
+        let oldClientReexport = try oldClient.exportBundle()
+
+        let candidate = try LocalGrainAdapter(syncSecretData: secretData)
+        try candidate.replaceSyncBundle(oldClientReexport)
+        XCTAssertEqual(Set(candidate.activeEvents()), Set([eventA, eventB]))
+
+        let candidateOnlyMerge = try LocalGrainAdapter(syncSecretData: secretData)
+        try candidateOnlyMerge.importSyncBundle(sourceB.exportSyncBundle())
+        try candidateOnlyMerge.importSyncBundle(sourceA.exportSyncBundle())
+        XCTAssertEqual(
+            try candidate.exportSyncBundle(),
+            try candidateOnlyMerge.exportSyncBundle()
+        )
+    }
+
+    func testOldPlaintextEventAppendedBesideProtectedEventIsMigrated() throws {
+        let secretData = Data(repeating: 0x65, count: 32)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
+        let native = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("new".utf8))
+        let oldBody = Data("old".utf8)
+        let hybrid = try Self.resignedJSON(
+            source.exportSyncBundle(),
+            secretData: secretData
+        ) { json in
+            var ledger = json["ledger"] as? [[String: Any]] ?? []
+            ledger.append([
+                "seq": 1,
+                "type": "PurchaseAppend",
+                "bodyB64": oldBody.base64EncodedString()
+            ])
+            json["ledger"] = ledger
+            json["nextSeq"] = 2
+        }
+
+        let candidate = try LocalGrainAdapter(syncSecretData: secretData)
+        try candidate.replaceSyncBundle(hybrid)
+        XCTAssertEqual(candidate.activeEvents().count, 2)
+        XCTAssertTrue(candidate.activeEvents().contains(native))
+        XCTAssertFalse(
+            try XCTUnwrap(String(data: candidate.exportSyncBundle(), encoding: .utf8))
+                .contains(oldBody.base64EncodedString()))
+    }
+
+    func testBoundarySizedLegacyEventBodyRemainsMigratable() throws {
+        let secretData = Data(repeating: 0x66, count: 32)
+        let limits = Self.testLimits()
+        let seed = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let boundaryBody = Data(repeating: 0x41, count: 768)
+        XCTAssertEqual(boundaryBody.base64EncodedString().utf8.count, 1_024)
+        let legacyBundle = try Self.resignedJSON(
+            seed.exportSyncBundle(),
+            secretData: secretData
+        ) {
+            $0["ledger"] = [
+                [
+                    "seq": 0,
+                    "type": "Boundary",
+                    "bodyB64": boundaryBody.base64EncodedString()
+                ]
+            ]
+            $0["nextSeq"] = 1
+        }
+
+        let target = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        try target.replaceSyncBundle(legacyBundle)
+        XCTAssertEqual(target.activeEvents().count, 1)
+        _ = try target.exportSyncBundle()
+    }
+
+    func testReservedProtectedEnvelopePrefixIsNotAcceptedAsLegacyPlaintext() throws {
+        let secretData = Data(repeating: 0x6E, count: 32)
+        let seed = try LocalGrainAdapter(syncSecretData: secretData)
+        let reservedBody = Data("radish-ledger-v1historical-plaintext".utf8)
+        let bundle = try Self.resignedJSON(
+            seed.exportSyncBundle(),
+            secretData: secretData
+        ) {
+            $0["ledger"] = [
+                [
+                    "seq": 0,
+                    "type": "Legacy",
+                    "bodyB64": reservedBody.base64EncodedString()
+                ]
+            ]
+            $0["nextSeq"] = 1
+        }
+
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
+        let healthy = try target.appendPrivateEvent(type: "Healthy", body: Data())
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(try target.importSyncBundle(bundle)) { error in
+            XCTAssertTrue(error is AdapterError)
+        }
+        XCTAssertEqual(target.activeEvents(), [healthy])
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+    }
 
     func testCIDIsDeterministicPerCanonicalBytesAndCapIDIsRandom() throws {
         let adapter = LocalGrainAdapter()
@@ -91,24 +635,24 @@ final class LocalGrainAdapterTests: XCTestCase {
 
     func testSyncBundleRoundTripsObjectsIntoReplicaSharingHouseholdSecret() throws {
         let secret = SymmetricKey(size: .bits256)
-        let source = LocalGrainAdapter(syncSecret: secret)
+        let source = try LocalGrainAdapter(syncSecret: secret)
         let ref = try source.putPrivateObject(canonicalBytes: Data("shared".utf8))
         _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("e".utf8))
         let bundle = try source.exportSyncBundle()
 
-        let replica = LocalGrainAdapter(syncSecret: secret)
+        let replica = try LocalGrainAdapter(syncSecret: secret)
         try replica.importSyncBundle(bundle)
         XCTAssertEqual(try replica.openPrivateObject(capID: ref.capID), Data("shared".utf8))
     }
 
     func testRepeatedSyncBundleImportDoesNotAmplifyLedger() throws {
         let secret = SymmetricKey(size: .bits256)
-        let source = LocalGrainAdapter(syncSecret: secret)
+        let source = try LocalGrainAdapter(syncSecret: secret)
         let ref = try source.putPrivateObject(canonicalBytes: Data("shared".utf8))
         _ = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("e".utf8))
         let bundle = try source.exportSyncBundle()
 
-        let replica = LocalGrainAdapter(syncSecret: secret)
+        let replica = try LocalGrainAdapter(syncSecret: secret)
         try replica.importSyncBundle(bundle)
         let firstEventCount = replica.activeEvents().count
         let firstBundleSize = try replica.exportSyncBundle().count
@@ -122,11 +666,11 @@ final class LocalGrainAdapterTests: XCTestCase {
 
     func testTamperedCiphertextIsRejectedBeforeImportMutation() throws {
         let secret = SymmetricKey(size: .bits256)
-        let source = LocalGrainAdapter(syncSecret: secret)
+        let source = try LocalGrainAdapter(syncSecret: secret)
         _ = try source.putPrivateObject(canonicalBytes: Data("secret-bytes-secret-bytes".utf8))
         let tampered = Self.flipOneCiphertextByte(in: try source.exportSyncBundle())
 
-        let replica = LocalGrainAdapter(syncSecret: secret)
+        let replica = try LocalGrainAdapter(syncSecret: secret)
         let healthy = try replica.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let beforeIDs = Set(replica.storedCapIDs())
 
@@ -138,10 +682,10 @@ final class LocalGrainAdapterTests: XCTestCase {
     }
 
     func testWrongHouseholdSecretIsRejectedBeforeImportMutation() throws {
-        let source = LocalGrainAdapter(syncSecretData: Data(repeating: 1, count: 32))
+        let source = try LocalGrainAdapter(syncSecretData: Data(repeating: 1, count: 32))
         _ = try source.putPrivateObject(canonicalBytes: Data("private receipt".utf8))
 
-        let replica = LocalGrainAdapter(syncSecretData: Data(repeating: 2, count: 32))
+        let replica = try LocalGrainAdapter(syncSecretData: Data(repeating: 2, count: 32))
         let healthy = try replica.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let beforeIDs = Set(replica.storedCapIDs())
 
@@ -154,11 +698,11 @@ final class LocalGrainAdapterTests: XCTestCase {
 
     func testMalformedObjectDoesNotPartiallyApplyTombstones() throws {
         let secret = SymmetricKey(size: .bits256)
-        let replica = LocalGrainAdapter(syncSecret: secret)
+        let replica = try LocalGrainAdapter(syncSecret: secret)
         let healthy = try replica.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let beforeIDs = Set(replica.storedCapIDs())
 
-        let source = LocalGrainAdapter(syncSecret: secret)
+        let source = try LocalGrainAdapter(syncSecret: secret)
         _ = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
         let malformed = Self.malformedBundle(
             from: try source.exportSyncBundle(),
@@ -174,11 +718,11 @@ final class LocalGrainAdapterTests: XCTestCase {
 
     func testRelabeledObjectCannotOverwriteHealthyCapability() throws {
         let secret = SymmetricKey(size: .bits256)
-        let replica = LocalGrainAdapter(syncSecret: secret)
+        let replica = try LocalGrainAdapter(syncSecret: secret)
         let healthy = try replica.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let beforeIDs = Set(replica.storedCapIDs())
 
-        let source = LocalGrainAdapter(syncSecret: secret)
+        let source = try LocalGrainAdapter(syncSecret: secret)
         _ = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
         let relabeled = Self.relabelFirstObject(
             in: try source.exportSyncBundle(),
@@ -194,12 +738,12 @@ final class LocalGrainAdapterTests: XCTestCase {
 
     func testDeletedObjectIsNotResurrectedByStaleBundle() throws {
         let secret = SymmetricKey(size: .bits256)
-        let deviceA = LocalGrainAdapter(syncSecret: secret)
+        let deviceA = try LocalGrainAdapter(syncSecret: secret)
         let ref = try deviceA.putPrivateObject(canonicalBytes: Data("receipt-X".utf8))
         let staleBundle = try deviceA.exportSyncBundle()  // snapshot taken before the delete
 
         // Partner (device B) picked up X from that snapshot.
-        let deviceB = LocalGrainAdapter(syncSecret: secret)
+        let deviceB = try LocalGrainAdapter(syncSecret: secret)
         try deviceB.importSyncBundle(staleBundle)
         XCTAssertTrue(deviceB.storedCapIDs().contains { $0.value == ref.capID.value })
 
@@ -217,13 +761,13 @@ final class LocalGrainAdapterTests: XCTestCase {
 extension LocalGrainAdapterTests {
     func testAuthenticatedManifestRejectsObjectOmissionBeforeExactReplacement() throws {
         let secretData = Data(repeating: 7, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
         let bundle = try source.exportSyncBundle()
         let tampered = Self.mutatingJSON(bundle) { $0["objects"] = [] }
         XCTAssertNotEqual(tampered, bundle)
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
 
         XCTAssertThrowsError(try target.replaceSyncBundle(tampered)) { error in
@@ -234,10 +778,10 @@ extension LocalGrainAdapterTests {
 
     func testAuthenticatedManifestRejectsInjectedTombstoneBeforeMerge() throws {
         let secretData = Data(repeating: 8, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let tampered = Self.mutatingJSON(try source.exportSyncBundle()) {
             $0["tombstones"] = [healthy.capID.value]
@@ -251,13 +795,13 @@ extension LocalGrainAdapterTests {
 
     func testAuthenticatedManifestRejectsMaximumNextSequenceWithoutCrashing() throws {
         let secretData = Data(repeating: 9, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         let bundle = try source.exportSyncBundle()
         let malicious = try Self.resignedJSON(bundle, secretData: secretData) {
             $0["nextSeq"] = NSNumber(value: UInt64.max)
         }
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         XCTAssertThrowsError(try target.importSyncBundle(malicious)) { error in
             XCTAssertEqual(error as? AdapterError, .malformedBundle)
         }
@@ -265,7 +809,7 @@ extension LocalGrainAdapterTests {
 
     func testLegacyMigrationIgnoresUnauthenticatedSequenceAndDestructiveMetadata() throws {
         let secretData = Data(repeating: 19, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         let incoming = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
         let poisoned = Self.mutatingJSON(Self.legacyJSON(from: try source.exportSyncBundle())) {
             $0["nextSeq"] = NSNumber(value: UInt64.max - 1)
@@ -280,17 +824,17 @@ extension LocalGrainAdapterTests {
             $0["tombstones"] = [incoming.capID.value]
         }
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         let migrated = try target.migrateLegacySyncBundle(poisoned)
 
         XCTAssertEqual(try target.openPrivateObject(capID: incoming.capID), Data("incoming".utf8))
         XCTAssertTrue(target.activeEvents().isEmpty)
-        XCTAssertEqual(
-            try target.appendPrivateEvent(type: "first-trusted-event", body: Data()),
-            EventRef("seq:0")
+        XCTAssertTrue(
+            try target.appendPrivateEvent(type: "first-trusted-event", body: Data())
+                .value.hasPrefix("evt-v1-")
         )
 
-        let replica = LocalGrainAdapter(syncSecretData: secretData)
+        let replica = try LocalGrainAdapter(syncSecretData: secretData)
         try replica.replaceSyncBundle(migrated)
         XCTAssertEqual(try replica.openPrivateObject(capID: incoming.capID), Data("incoming".utf8))
         XCTAssertTrue(replica.activeEvents().isEmpty)
@@ -298,7 +842,7 @@ extension LocalGrainAdapterTests {
 
     func testExhaustedSequenceThrowsBeforeMutatingLedger() throws {
         let secretData = Data(repeating: 20, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         let exhausted = try Self.resignedJSON(
             source.exportSyncBundle(),
             secretData: secretData
@@ -325,28 +869,28 @@ extension LocalGrainAdapterTests {
 
     func testLegacyMigrationReturnsAuthenticatedBundleWithSameObjects() throws {
         let secretData = Data(repeating: 10, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         let ref = try source.putPrivateObject(canonicalBytes: Data("legacy receipt".utf8))
         let legacy = Self.legacyJSON(from: try source.exportSyncBundle())
 
-        let migratedAdapter = LocalGrainAdapter(syncSecretData: secretData)
+        let migratedAdapter = try LocalGrainAdapter(syncSecretData: secretData)
         let migrated = try migratedAdapter.migrateLegacySyncBundle(legacy)
         XCTAssertEqual(
             try migratedAdapter.openPrivateObject(capID: ref.capID),
             Data("legacy receipt".utf8)
         )
 
-        let replica = LocalGrainAdapter(syncSecretData: secretData)
+        let replica = try LocalGrainAdapter(syncSecretData: secretData)
         try replica.importSyncBundle(migrated)
         XCTAssertEqual(try replica.openPrivateObject(capID: ref.capID), Data("legacy receipt".utf8))
     }
 
     func testLegacyRollingImportAddsObjectsButIgnoresUnauthenticatedTombstones() throws {
         let secretData = Data(repeating: 11, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         let incoming = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
         let legacy = Self.mutatingJSON(Self.legacyJSON(from: try source.exportSyncBundle())) {
             $0["tombstones"] = [healthy.capID.value]
@@ -373,20 +917,20 @@ extension LocalGrainAdapterTests {
 
     func testTamperedAuthenticatedBundleCannotFallbackToLegacyMigration() throws {
         let secretData = Data(repeating: 15, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try source.putPrivateObject(canonicalBytes: Data("receipt".utf8))
         let tampered = Self.mutatingJSON(try source.exportSyncBundle()) {
             $0["objects"] = []
         }
 
-        let target = LocalGrainAdapter(syncSecretData: secretData)
+        let target = try LocalGrainAdapter(syncSecretData: secretData)
         XCTAssertThrowsError(try target.migrateLegacySyncBundle(tampered)) { error in
             XCTAssertEqual(error as? AdapterError, .bundleAuthenticationFailed)
         }
     }
 
     func testPartialV2MarkersNeverQualifyAsLegacy() throws {
-        let source = LocalGrainAdapter(syncSecretData: Data(repeating: 16, count: 32))
+        let source = try LocalGrainAdapter(syncSecretData: Data(repeating: 16, count: 32))
         let bundle = try source.exportSyncBundle()
         let missingTag = Self.mutatingJSON(bundle) {
             $0.removeValue(forKey: "authenticationTagB64")
@@ -403,7 +947,7 @@ extension LocalGrainAdapterTests {
     }
 
     func testFutureAuthenticatedBundleVersionNeverQualifiesAsLegacy() throws {
-        let source = LocalGrainAdapter(syncSecretData: Data(repeating: 17, count: 32))
+        let source = try LocalGrainAdapter(syncSecretData: Data(repeating: 17, count: 32))
         let future = Self.mutatingJSON(try source.exportSyncBundle()) {
             $0["version"] = 3
         }
@@ -417,7 +961,7 @@ extension LocalGrainAdapterTests {
     }
 
     func testEmptyAuthenticatedBundleHasStableCrossPlatformWireFixture() throws {
-        let adapter = LocalGrainAdapter(syncSecretData: Data(repeating: 18, count: 32))
+        let adapter = try LocalGrainAdapter(syncSecretData: Data(repeating: 18, count: 32))
         let expected = [
             "{\"authenticationTagB64\":\"KqlduRYhW6Y2LXkWe+h1OyeL19cOklxltPNNFdoRtzY=\",",
             "\"ledger\":[],\"nextSeq\":0,\"objects\":[],\"tombstones\":[],\"version\":2,\"voided\":[]}"
@@ -429,7 +973,7 @@ extension LocalGrainAdapterTests {
     func testOversizedEncodedBundleIsRejectedBeforeDecodeWithoutMutation() throws {
         let secretData = Data(repeating: 21, count: 32)
         let encodedLimit = 512
-        let target = LocalGrainAdapter(
+        let target = try LocalGrainAdapter(
             syncSecretData: secretData,
             bundleLimits: Self.testLimits(maxEncodedBytes: encodedLimit)
         )
@@ -458,11 +1002,11 @@ extension LocalGrainAdapterTests {
 
     func testObjectCountLimitRejectsAuthenticatedBundleWithoutMutation() throws {
         let secretData = Data(repeating: 22, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try source.putPrivateObject(canonicalBytes: Data("one".utf8))
         _ = try source.putPrivateObject(canonicalBytes: Data("two".utf8))
 
-        let target = LocalGrainAdapter(
+        let target = try LocalGrainAdapter(
             syncSecretData: secretData,
             bundleLimits: Self.testLimits(maxObjectCount: 1)
         )
@@ -477,9 +1021,9 @@ extension LocalGrainAdapterTests {
     func testMergedObjectCountCannotExceedLimit() throws {
         let secretData = Data(repeating: 25, count: 32)
         let limits = Self.testLimits(maxObjectCount: 1)
-        let source = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let source = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         _ = try source.putPrivateObject(canonicalBytes: Data("source".utf8))
-        let target = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let target = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         let healthy = try target.putPrivateObject(canonicalBytes: Data("target".utf8))
 
         XCTAssertThrowsError(try target.importSyncBundle(source.exportSyncBundle())) { error in
@@ -495,11 +1039,11 @@ extension LocalGrainAdapterTests {
             maxObjectBytes: 512,
             maxCumulativeObjectBytes: 1_024
         )
-        let source = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let source = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         _ = try source.putPrivateObject(canonicalBytes: Data(repeating: 0x41, count: 260))
         let sourceBundle = try source.exportSyncBundle()
 
-        let target = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let target = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         let healthy = try target.putPrivateObject(
             canonicalBytes: Data(repeating: 0x42, count: 260)
         )
@@ -526,7 +1070,7 @@ extension LocalGrainAdapterTests {
             maxObjectBytes: 512,
             maxCumulativeObjectBytes: 1_024
         )
-        let adapter = LocalGrainAdapter(
+        let adapter = try LocalGrainAdapter(
             syncSecretData: Data(repeating: 30, count: 32),
             bundleLimits: limits
         )
@@ -550,15 +1094,17 @@ extension LocalGrainAdapterTests {
         let secretData = Data(repeating: 31, count: 32)
         let firstBody = Data(repeating: 0x45, count: 96)
         let secondBody = Data(repeating: 0x46, count: 96)
-        let measuring = LocalGrainAdapter(syncSecretData: secretData)
+        let measuring = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try measuring.appendPrivateEvent(type: "PurchaseAppend", body: firstBody)
         let oneEventSize = try measuring.exportSyncBundle().count
         _ = try measuring.appendPrivateEvent(type: "PurchaseAppend", body: secondBody)
-        XCTAssertGreaterThan(try measuring.exportSyncBundle().count, oneEventSize)
+        let twoEventSize = try measuring.exportSyncBundle().count
+        XCTAssertGreaterThan(twoEventSize, oneEventSize)
+        let encodedLimit = oneEventSize + ((twoEventSize - oneEventSize) / 2)
 
-        let adapter = LocalGrainAdapter(
+        let adapter = try LocalGrainAdapter(
             syncSecretData: secretData,
-            bundleLimits: Self.testLimits(maxEncodedBytes: oneEventSize)
+            bundleLimits: Self.testLimits(maxEncodedBytes: encodedLimit)
         )
         let first = try adapter.appendPrivateEvent(type: "PurchaseAppend", body: firstBody)
         let beforeBundle = try adapter.exportSyncBundle()
@@ -579,15 +1125,17 @@ extension LocalGrainAdapterTests {
         let secretData = Data(repeating: 32, count: 32)
         let body = Data(repeating: 0x47, count: 64)
         let payloadCID = PayloadCID("cidv1-sha256-" + String(repeating: "a", count: 64))
-        let measuring = LocalGrainAdapter(syncSecretData: secretData)
+        let measuring = try LocalGrainAdapter(syncSecretData: secretData)
         let measuredOriginal = try measuring.appendPrivateEvent(type: "PurchaseAppend", body: body)
         let originalSize = try measuring.exportSyncBundle().count
         _ = try measuring.correct(oldEventRef: measuredOriginal, newPayloadCID: payloadCID)
-        XCTAssertGreaterThan(try measuring.exportSyncBundle().count, originalSize)
+        let correctedSize = try measuring.exportSyncBundle().count
+        XCTAssertGreaterThan(correctedSize, originalSize)
+        let encodedLimit = originalSize + ((correctedSize - originalSize) / 2)
 
-        let adapter = LocalGrainAdapter(
+        let adapter = try LocalGrainAdapter(
             syncSecretData: secretData,
-            bundleLimits: Self.testLimits(maxEncodedBytes: originalSize)
+            bundleLimits: Self.testLimits(maxEncodedBytes: encodedLimit)
         )
         let original = try adapter.appendPrivateEvent(type: "PurchaseAppend", body: body)
         let beforeBundle = try adapter.exportSyncBundle()
@@ -610,9 +1158,9 @@ extension LocalGrainAdapterTests {
             maxObjectBytes: 64,
             maxCumulativeObjectBytes: 90
         )
-        let source = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let source = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         _ = try source.putPrivateObject(canonicalBytes: Data(repeating: 0x43, count: 30))
-        let target = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let target = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         let healthy = try target.putPrivateObject(canonicalBytes: Data(repeating: 0x44, count: 30))
 
         XCTAssertThrowsError(
@@ -631,10 +1179,10 @@ extension LocalGrainAdapterTests {
 
     func testPerObjectLimitRejectsBundleBeforeBase64AllocationAndMutation() throws {
         let secretData = Data(repeating: 23, count: 32)
-        let source = LocalGrainAdapter(syncSecretData: secretData)
+        let source = try LocalGrainAdapter(syncSecretData: secretData)
         _ = try source.putPrivateObject(canonicalBytes: Data(repeating: 0x41, count: 64))
 
-        let target = LocalGrainAdapter(
+        let target = try LocalGrainAdapter(
             syncSecretData: secretData,
             bundleLimits: Self.testLimits(maxObjectBytes: 48)
         )
@@ -649,11 +1197,11 @@ extension LocalGrainAdapterTests {
     func testConfiguredLimitsPermitBoundarySizedLegitimateBundle() throws {
         let secretData = Data(repeating: 24, count: 32)
         let limits = Self.testLimits(maxObjectCount: 1, maxObjectBytes: 64)
-        let source = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let source = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         let ref = try source.putPrivateObject(canonicalBytes: Data(repeating: 0x42, count: 36))
         let bundle = try source.exportSyncBundle()
 
-        let target = LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
+        let target = try LocalGrainAdapter(syncSecretData: secretData, bundleLimits: limits)
         try target.importSyncBundle(bundle)
 
         XCTAssertEqual(
@@ -747,6 +1295,110 @@ extension LocalGrainAdapterTests {
         return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
     }
 
+    private static func firstProtectedEventID(in bundle: Data) throws -> String {
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: bundle) as? [String: Any]
+        )
+        let ledger = try XCTUnwrap(json["ledger"] as? [[String: Any]])
+        let encodedBody = try XCTUnwrap(ledger.first?["bodyB64"] as? String)
+        let envelope = try XCTUnwrap(Data(base64Encoded: encodedBody))
+        let magic = Data("radish-ledger-v1".utf8)
+        XCTAssertTrue(envelope.starts(with: magic))
+        let eventIDStart = magic.count + 1
+        let eventIDEnd = eventIDStart + 32
+        guard envelope.count >= eventIDEnd else { throw AdapterError.malformedBundle }
+        return envelope[eventIDStart..<eventIDEnd]
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func protectedEventBody(
+        secretData: Data,
+        eventID: String,
+        seq: UInt64,
+        type: String,
+        body: Data
+    ) throws -> String {
+        let eventIDBytes = try XCTUnwrap(hexData(eventID))
+        let key = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: secretData),
+            salt: Data(eventID.utf8),
+            info: Data("radish/ledger/event/key/v1".utf8),
+            outputByteCount: 32
+        )
+        let nonceBytes = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: secretData),
+            salt: Data(eventID.utf8),
+            info: Data("radish/ledger/event/nonce/v1".utf8),
+            outputByteCount: 12
+        ).withUnsafeBytes { Data($0) }
+        let aad = try JSONSerialization.data(
+            withJSONObject: [
+                "eventID": eventID,
+                "kind": "radish-ledger-event",
+                "origin": "native",
+                "seq": NSNumber(value: seq),
+                "type": type,
+                "version": 1
+            ],
+            options: [.sortedKeys]
+        )
+        let box = try AES.GCM.seal(
+            body,
+            using: key,
+            nonce: try AES.GCM.Nonce(data: nonceBytes),
+            authenticating: aad
+        )
+        var envelope = Data("radish-ledger-v1".utf8)
+        envelope.append(0)
+        envelope.append(eventIDBytes)
+        envelope.append(try XCTUnwrap(box.combined))
+        return envelope.base64EncodedString()
+    }
+
+    private static func sealedObjectBody(
+        secretData: Data,
+        capID: CapID,
+        cid: PayloadCID,
+        body: Data
+    ) throws -> Data {
+        let derived = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: secretData),
+            salt: Data(capID.value.utf8),
+            info: Data("radish/encrypted-object/v2".utf8) + Data(cid.value.utf8),
+            outputByteCount: 44
+        ).withUnsafeBytes { Data($0) }
+        let box = try AES.GCM.seal(
+            body,
+            using: SymmetricKey(data: derived.prefix(32)),
+            nonce: try AES.GCM.Nonce(data: derived.suffix(12)),
+            authenticating: Data(capID.value.utf8) + Data(cid.value.utf8)
+        )
+        return try XCTUnwrap(box.combined)
+    }
+
+    private static func hexData(_ value: String) -> Data? {
+        guard value.utf8.count.isMultiple(of: 2) else { return nil }
+        let bytes = Array(value.utf8)
+        var result = Data(capacity: bytes.count / 2)
+        for index in stride(from: 0, to: bytes.count, by: 2) {
+            guard let high = hexNibble(bytes[index]),
+                let low = hexNibble(bytes[index + 1])
+            else { return nil }
+            result.append((high << 4) | low)
+        }
+        return result
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: byte - 48
+        case 65...70: byte - 55
+        case 97...102: byte - 87
+        default: nil
+        }
+    }
+
     private static func testLimits(
         maxEncodedBytes: Int = 16_384,
         maxObjectCount: Int = 10,
@@ -768,4 +1420,4 @@ extension LocalGrainAdapterTests {
 
 }
 
-// swiftlint:enable file_length
+// swiftlint:enable file_length type_body_length

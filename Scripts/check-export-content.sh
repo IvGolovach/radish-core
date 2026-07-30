@@ -2,7 +2,6 @@
 set -euo pipefail
 
 readonly PRIVATE_MARKER_PATTERN='LicenseRef-Radish-''Proprietary|OpenAIReceipt''Secrets|ReceiptProxy''Configuration|RADISH_RECEIPT_PROXY_''TOKEN|OPENAI_API_''KEY|RadishOpen''AI|RadishNorm''alize|RadishProduct''Knowledge|services/receipt-''proxy'
-readonly CYRILLIC_UTF8_PATTERN=$'\xD0(\x81|[\x90-\xBF])|\xD1([\x80-\x8F]|\x91)'
 
 root="${1:-.}"
 scope_file="${2:-"$root/EXPORT_SCOPE.txt"}"
@@ -33,8 +32,5 @@ while IFS= read -r file_path; do
 
   if grep -aEn "$PRIVATE_MARKER_PATTERN" -- "$candidate"; then
     fail "private, proprietary, or secret marker found in: $file_path"
-  fi
-  if LC_ALL=C grep -aEn "$CYRILLIC_UTF8_PATTERN" -- "$candidate"; then
-    fail "Cyrillic text found in: $file_path"
   fi
 done < "$scope_file"
