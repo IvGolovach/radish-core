@@ -7,15 +7,9 @@ the first public release, the `main` branch is the only supported version.
 
 ## Report A Vulnerability
 
-While this repository is private, send reports privately to:
-
-```text
-hello@radish.money
-```
-
-After this repository is public, prefer GitHub's private vulnerability
-reporting flow under **Security → Advisories → Report a vulnerability**. If that
-option is unavailable, use the same private email address.
+Use GitHub's private vulnerability reporting flow under
+**Security → Advisories → Report a vulnerability**. If that option is
+unavailable, email `hello@radish.money`.
 
 Do not open a public issue for a suspected vulnerability. Do not include real
 receipt images, personal grocery histories, production credentials, household

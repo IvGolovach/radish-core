@@ -13,7 +13,7 @@ environment.
 - Sealed record objects and their capability identifiers.
 - Authenticated sync bundles and sequence state.
 - Correction, voided-event, and deletion-tombstone state.
-- Pairing payload integrity, version, and validity window.
+- Pairing payload structure, version, secret length, and validity window.
 
 ## Trust Assumptions
 
