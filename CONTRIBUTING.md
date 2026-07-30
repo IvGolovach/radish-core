@@ -24,6 +24,7 @@ repository remain authoritative for the bytes in public releases.
 
 ## Before You Start
 
+- If you use an AI coding agent, read [AGENTS.md](AGENTS.md).
 - Read [PRIVACY.md](PRIVACY.md) and [THREAT_MODEL.md](THREAT_MODEL.md).
 - Search existing issues before proposing a duplicate change.
 - Use synthetic data only. Never submit real receipts, household histories,
@@ -76,8 +77,7 @@ make format
 ```
 
 Documentation and code comments are maintained in English so they can be
-reviewed consistently. Unicode is allowed where it is meaningful; CI does not
-treat a writing system as a security boundary.
+reviewed consistently.
 
 Public declarations should be documented when their purpose or security
 contract is not obvious. Prefer explicit errors and fail-closed behavior at

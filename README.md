@@ -2,174 +2,97 @@
 
 [![CI](https://github.com/IvGolovach/radish-core/actions/workflows/ci.yml/badge.svg)](https://github.com/IvGolovach/radish-core/actions/workflows/ci.yml)
 
-Radish Core is an Apache-2.0 Swift package containing the sealed-record,
-authenticated-bundle, and QR-pairing primitives exported from Radish. Publishing
-this narrow package makes those implementations and their tests inspectable
-without publishing the complete application.
+Radish Core is the open-source Swift privacy and household-sync layer behind
+[Radish](https://www.radish.money), the iPhone app that turns grocery receipts
+into editable household spending insights.
 
-The repository contains two libraries:
+It contains the security-sensitive code that seals saved record bytes,
+authenticates household sync bundles, preserves corrections and deletions, and
+validates the QR pairing payload shared between devices. Publishing this narrow
+layer makes those behaviors and their tests inspectable without publishing the
+complete app.
 
-- `RadishPrivacyKit` derives deterministic content identities, seals private
-  records, authenticates sync bundles, and preserves correction and deletion
-  semantics.
-- `RadishPairing` encodes and validates the explicit QR payload used to share a
-  household sync secret with another device.
+## What's Inside
 
-## Properties Covered By Code And Tests
+- `RadishPrivacyKit` identifies and seals private records, maintains the local
+  event ledger, and imports authenticated household sync bundles.
+- `RadishPairing` encodes and validates the versioned QR payload used to
+  share household key material with another device.
 
 For bytes explicitly passed through these APIs, the implementation and tests
-cover that:
+cover four important properties:
 
-- saved record bytes are sealed with AES-256-GCM;
-- content IDs are derived from canonical plaintext bytes;
-- capability IDs are random and are not derived from plaintext;
-- ledger event identities are random, concurrent same-sequence events converge,
-  and event bodies are sealed with AES-256-GCM;
-- sync-bundle manifests are authenticated before state is applied;
-- malformed or oversized bundles are rejected before they can mutate healthy
-  local state;
-- unauthenticated legacy metadata cannot inject tombstones, void ledger events,
-  or control sequence state during migration;
-- authenticated plaintext v2 ledger bodies migrate deterministically without
-  exposing their body bytes in the rewritten bundle;
-- stale bundles cannot resurrect locally deleted records; and
-- pairing payloads are versioned, expire, and require a 32-byte household
-  secret.
+- record bytes and ledger event bodies are sealed with AES-256-GCM;
+- current sync bundles are bounded, authenticated, and fully checked before
+  state is changed;
+- deletion tombstones prevent stale devices from restoring removed records;
+  and
+- decoded pairing payloads reject expired codes and non-32-byte secrets.
 
-See [PRIVACY.md](PRIVACY.md) for the package boundary and
-[THREAT_MODEL.md](THREAT_MODEL.md) for assumptions and limitations.
-
-## What This Repository Does Not Prove
-
-Radish Core is not:
-
-- the complete Radish iOS application;
-- an independent security audit or privacy certification;
-- proof that every application data path uses these APIs;
-- a reproducible-build proof that an App Store binary matches this source;
-- the photo capture, OCR, or receipt extraction pipeline;
-- a guarantee about the retention policy of a disclosed processing provider;
-- the grocery taxonomy, alias map, product knowledge, subscription, or paywall
-  implementation; or
-- proof that every part of Radish is free from defects.
-
-The package contains no network client, but it cannot observe or constrain
-network traffic in an integrating application. Its narrow claim is that the
-published implementation can be inspected and tested on its own terms.
-
-The outer ledger fields `seq`, `type`, `supersedes`, and `payloadCIDLink` remain
-authenticated but visible for rolling v2 compatibility. Applications must not
-place confidential values in those metadata fields.
-
-## Requirements
-
-- Swift 6.1 or newer
-- macOS 14 or iOS 18 when integrating the libraries on Apple platforms
-- Xcode command-line tools for the repository format check
-
-CI runs debug and release tests on macOS and Linux. Repository formatting is
-checked on macOS with the formatter included in Xcode. The libraries use
-Foundation and Apple's `swift-crypto` package.
+The exact assumptions and limits are documented in
+[THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## Build And Test
+
+Requirements: Swift 6.1 or newer, with macOS 14 or iOS 18 as the minimum Apple
+platform when integrating the libraries.
+
+On macOS, select Xcode's developer directory before running Swift commands. The
+Makefile defaults to `/Applications/Xcode.app/Contents/Developer`; set
+`DEVELOPER_DIR` if Xcode is installed elsewhere.
 
 ```sh
 swift test
 swift test -c release
 ```
 
-Run the complete repository verification on macOS:
+On macOS, run the complete repository verification:
 
 ```sh
 make verify
 ```
 
-The verification scripts use `/Applications/Xcode.app` by default. Set
-`DEVELOPER_DIR` explicitly if Xcode is installed elsewhere.
+CI runs debug and release tests on macOS and Linux. The package uses Foundation
+and Apple's [`swift-crypto`](https://github.com/apple/swift-crypto) library.
 
-## Package Integration
+## Swift Package Manager
 
-After the first public `0.2.0` tag is available, declare the package and the
-specific product your target needs:
+Use the repository URL and a tagged semantic version, then select the product
+your target needs:
 
 ```swift
-// swift-tools-version: 6.1
-import PackageDescription
-
-let package = Package(
-    name: "YourPackage",
-    dependencies: [
-        .package(
-            url: "https://github.com/IvGolovach/radish-core.git",
-            from: "0.2.0"
-        )
-    ],
-    targets: [
-        .target(
-            name: "YourApp",
-            dependencies: [
-                .product(name: "RadishPrivacyKit", package: "radish-core")
-            ]
-        )
-    ]
+.package(
+    url: "https://github.com/IvGolovach/radish-core.git",
+    from: "0.2.0"
 )
 ```
 
-A minimal sealed-object round trip looks like this:
+The compiled
+[`PublicAPIUsageTests`](Tests/RadishPrivacyKitTests/PublicAPIUsageTests.swift)
+show a complete sealed-record and sync round trip. Public APIs are documented
+in source.
 
-```swift
-import Foundation
-import RadishPrivacyKit
+## Scope
 
-// Synthetic example only. Production secrets must be generated securely,
-// stored as key material, and shared only through an authorized pairing flow.
-let secret = Data(repeating: 0xA5, count: 32)
-let source = try LocalGrainAdapter(syncSecretData: secret)
-let record = Data("synthetic receipt".utf8)
-let stored = try source.putPrivateObject(canonicalBytes: record)
-let bundle = try source.exportSyncBundle()
+This repository is the core package, not the complete Radish application. It
+does not contain receipt capture, OCR or provider processing, application UI,
+cloud transport configuration, subscriptions, analytics, or App Store build
+attestation. The package contains no network client and cannot prove how an
+integrating app handles data outside these APIs.
 
-let replica = try LocalGrainAdapter(syncSecretData: secret)
-try replica.importSyncBundle(bundle)
-let replicatedRecord = try replica.openPrivateObject(capID: stored.capID)
-precondition(replicatedRecord == record)
-```
+Read [PRIVACY.md](PRIVACY.md) for the precise data boundary and
+[THREAT_MODEL.md](THREAT_MODEL.md) for security assumptions. Report suspected
+vulnerabilities privately according to [SECURITY.md](SECURITY.md).
 
-The same public-API flow is compiled and run by
-[`PublicAPIUsageTests`](Tests/RadishPrivacyKitTests/PublicAPIUsageTests.swift).
-Public APIs are documented in source. The package follows semantic versioning;
-see [CHANGELOG.md](CHANGELOG.md) for security and compatibility changes.
+## Contributing
 
-## Export Metadata
+Radish Core is published from Radish's private integration repository so every
+package change can also be exercised against the app. Public pull requests are
+welcome as proposals; [CONTRIBUTING.md](CONTRIBUTING.md) explains the mirror
+workflow. AI coding agents should also read [AGENTS.md](AGENTS.md).
 
-Every maintainer export records:
-
-- `SOURCE_REVISION`: the source commit in the non-public Radish integration
-  repository;
-- `SOURCE_TREE_STATE`: whether that source tree was clean;
-- `EXPORT_SCOPE.txt`: every file authorized for export; and
-- `EXPORT_MANIFEST.sha256`: a SHA-256 digest for every exported file except the
-  manifest itself.
-
-CI checks the fixed file scope, committed manifest, symlinks, known private
-module markers, version and dependency-lock consistency, formatting, and tests.
-This catches accidental export drift. Because the source repository is not
-public and a maintainer can regenerate the metadata, these files are internal
-traceability records, not independently verifiable provenance or an App Store
-binary attestation. Git history is the authoritative record of the bytes
-published in this repository.
-
-## Source And Contributions
-
-This repository is a publication mirror. The non-public integration repository
-remains the development source because package changes must also be exercised
-against the application. Tagged commits here are authoritative for the bytes in
-each public Radish Core release.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before proposing a change. Report a
-suspected vulnerability privately according to [SECURITY.md](SECURITY.md).
-Never attach real receipt images, household histories, credentials, or sync
-secrets to an issue.
+The package follows semantic versioning. See [CHANGELOG.md](CHANGELOG.md) for
+security and compatibility changes.
 
 ## License
 

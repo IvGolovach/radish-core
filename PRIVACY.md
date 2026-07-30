@@ -30,15 +30,16 @@ application.
 
 Radish may process receipt images or text on device or through a disclosed
 receipt-processing provider to create an editable draft. Provider behavior is
-described in Radish's privacy policy; it is not proven by this repository.
+described in the [Radish Privacy Policy](https://www.radish.money/privacy); it is
+not proven by this repository.
 
 ## Secrets And Metadata
 
 The household sync secret is key material and must remain private. Pairing
-payloads intentionally carry it so a user can authorize another device through
-an explicit QR exchange. Applications integrating this package are responsible
-for secure key storage, screen-capture considerations, transport permissions,
-and lifecycle management around that exchange.
+payloads intentionally carry it for an explicit device-to-device QR exchange.
+Applications integrating this package are responsible for user authorization,
+secure key storage, screen-capture considerations, transport permissions, and
+lifecycle management around that exchange.
 
 Content IDs are deterministic. They provide integrity and deduplication, not
 confidentiality. Capability IDs are random so storage references do not expose
@@ -50,7 +51,7 @@ visible. Integrations must treat those fields as metadata and keep confidential
 values in the protected body or sealed objects. The protected event-envelope
 prefix is reserved and documented by `LocalGrainAdapter`.
 
-## Honest Open-Source Claim
+## What This Source Verifies
 
 Reviewing this source can establish how the published package behaves and
 whether its tests cover the documented properties. It is not an independent
