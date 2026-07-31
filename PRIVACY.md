@@ -58,3 +58,6 @@ whether its tests cover the documented properties. It is not an independent
 audit, and it cannot establish that a shipped binary was built from a tagged
 commit, that every surrounding application path uses the package correctly, or
 that a third-party provider has zero retention.
+
+Questions about the Radish privacy policy can be sent to
+[privacy@radish.money](mailto:privacy@radish.money).

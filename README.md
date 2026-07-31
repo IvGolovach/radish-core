@@ -4,7 +4,9 @@
 
 Radish Core is the open-source Swift privacy and household-sync layer behind
 [Radish](https://www.radish.money), the iPhone app that turns grocery receipts
-into editable household spending insights.
+into editable household spending insights. See
+[App Store availability](https://www.radish.money/app-store), or email
+[hello@radish.money](mailto:hello@radish.money) for product support.
 
 It contains the security-sensitive code that seals saved record bytes,
 authenticates household sync bundles, preserves corrections and deletions, and

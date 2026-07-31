@@ -3,3 +3,6 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/IvGolovach/radish-core/security/policy
     about: Read the private reporting instructions before sharing security details.
+  - name: Radish app support
+    url: https://www.radish.money/support
+    about: Get help with the Radish app, subscriptions, or account questions.

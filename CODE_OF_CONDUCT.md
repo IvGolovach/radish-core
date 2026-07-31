@@ -9,5 +9,6 @@ information, and sustained personal attacks are not acceptable in project
 spaces. Maintainers may edit or remove contributions and restrict participation
 when necessary to protect the community or project security.
 
-Report conduct concerns privately to `hello@radish.money`. Reports will be
-handled with discretion and reviewed in context.
+Report conduct concerns privately to
+[hello@radish.money](mailto:hello@radish.money). Reports will be handled with
+discretion and reviewed in context.
