@@ -9,7 +9,7 @@ the first public release, the `main` branch is the only supported version.
 
 Use GitHub's private vulnerability reporting flow under
 **Security → Advisories → Report a vulnerability**. If that option is
-unavailable, email `hello@radish.money`.
+unavailable, email [security@radish.money](mailto:security@radish.money).
 
 Do not open a public issue for a suspected vulnerability. Do not include real
 receipt images, personal grocery histories, production credentials, household
