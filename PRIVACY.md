@@ -49,7 +49,7 @@ Ledger event bodies are encrypted. For rolling v2 compatibility, the outer
 `seq`, `type`, `supersedes`, and `payloadCIDLink` fields remain authenticated but
 visible. Integrations must treat those fields as metadata and keep confidential
 values in the protected body or sealed objects. The protected event-envelope
-prefix is reserved and documented by `LocalGrainAdapter`.
+prefix is reserved and documented by `InMemorySecureSyncStore`.
 
 ## What This Source Verifies
 

@@ -16,8 +16,9 @@ complete app.
 
 ## What's Inside
 
-- `RadishPrivacyKit` identifies and seals private records, maintains the local
-  event ledger, and imports authenticated household sync bundles.
+- `RadishPrivacyKit` exposes the transport-agnostic `SecureSyncStore` contract
+  and an `InMemorySecureSyncStore` implementation for sealed records,
+  authenticated bundles, and the local event ledger.
 - `RadishPairing` encodes and validates the versioned QR payload used to
   share household key material with another device.
 

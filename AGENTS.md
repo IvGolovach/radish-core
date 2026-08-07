@@ -21,17 +21,18 @@ drift; do not guess or silently broaden a claim.
 
 ## Source And Test Map
 
-- `Sources/RadishPrivacyKit/Adapter/RadishGrainAdapter.swift` defines the public
+- `Sources/RadishPrivacyKit/Storage/SecureSyncStore.swift` defines the public
   storage and sync contract.
-- `Sources/RadishPrivacyKit/Adapter/LocalGrainAdapter.swift` implements sealed
-  objects, ledger events, bundle authentication, migration, and merge rules.
-- `Sources/RadishPrivacyKit/Adapter/RadishCID.swift` defines content identity.
-- `Sources/RadishPrivacyKit/Adapter/SyncBundleLimits.swift` defines admission
+- `Sources/RadishPrivacyKit/Storage/InMemorySecureSyncStore.swift` implements
+  sealed objects, ledger events, bundle authentication, migration, and merge
+  rules.
+- `Sources/RadishPrivacyKit/Storage/RadishCID.swift` defines content identity.
+- `Sources/RadishPrivacyKit/Storage/SyncBundleLimits.swift` defines admission
   limits for untrusted bundles.
 - `Sources/RadishPrivacyKit/RadishPrivacyKit.swift`, its matching test, and
   `VERSION` must remain aligned.
-- `Tests/RadishPrivacyKitTests/LocalGrainAdapterTests.swift` covers those wire,
-  migration, merge, correction, deletion, and tamper cases.
+- `Tests/RadishPrivacyKitTests/InMemorySecureSyncStoreTests.swift` covers those
+  wire, migration, merge, correction, deletion, and tamper cases.
 - `Tests/RadishPrivacyKitTests/PublicAPIUsageTests.swift` compiles the public
   integration flow.
 - `Sources/RadishPairing/Pairing.swift` and
@@ -72,7 +73,7 @@ handoff. On macOS, ensure `DEVELOPER_DIR` selects Xcode; the Makefile does this
 automatically.
 
 ```sh
-swift test --disable-sandbox --filter 'RadishPrivacyKitTests.LocalGrainAdapterTests'
+swift test --disable-sandbox --filter 'RadishPrivacyKitTests.InMemorySecureSyncStoreTests'
 swift test --disable-sandbox --filter 'RadishPairingTests.PairingTests'
 swift test --disable-sandbox --filter 'RadishPrivacyKitTests.PublicAPIUsageTests'
 swift test

@@ -35,13 +35,7 @@ public struct StoredObjectRef: Hashable, Sendable {
     }
 }
 
-/// Outcome of a pairing attempt.
-public enum PairingOutcome: Sendable, Equatable {
-    /// The local adapter does not itself establish a live household transport.
-    case unsupportedSingleDevice
-}
-
-public enum AdapterError: Error, Equatable, Sendable {
+public enum SecureSyncStoreError: Error, Equatable, Sendable {
     case objectNotFound(CapID)
     case decryptionFailed
     case unknownEvent(EventRef)
@@ -50,23 +44,19 @@ public enum AdapterError: Error, Equatable, Sendable {
     /// claims — corruption or a mislabeled object in an imported bundle.
     case integrityCheckFailed(CapID)
     case bundleAuthenticationFailed
-    case exactRestoreUnsupported
     case legacyMigrationUnsupported
     case sequenceExhausted
 }
 
-/// The thin facade the product codes against. Product code never
-/// sees CID/COSE/ledger details — only this contract — so the substrate stays
-/// swappable and invisible.
+/// Storage and synchronization operations for sealed private objects.
 ///
-/// `LocalGrainAdapter` owns the local sealed-object representation used by the
-/// product and CloudKit sync boundary. Grain's Swift SDK does not expose the
-/// object-level primitives needed to replace it; the current architectural
-/// decision is documented in `docs/radish-grain-decision.md`.
+/// The contract is transport-agnostic: callers move exported bundles through
+/// their own trusted transport. Device pairing is provided separately by
+/// `RadishPairing`.
 ///
 /// `openPrivateObject` is the read companion to `putPrivateObject`; reading
 /// sealed objects back is required on-device.
-public protocol RadishGrainAdapter: Sendable {
+public protocol SecureSyncStore: Sendable {
     func putPrivateObject(canonicalBytes: Data) throws -> StoredObjectRef
     func openPrivateObject(capID: CapID) throws -> Data
     func storedCapIDs() -> [CapID]
@@ -75,7 +65,7 @@ public protocol RadishGrainAdapter: Sendable {
     func appendPrivateEvent(type: String, body: Data) throws -> EventRef
     func correct(oldEventRef: EventRef, newPayloadCID: PayloadCID) throws -> EventRef
     func exportSyncBundle() throws -> Data
-    /// Atomically replace the adapter state with one fully verified bundle.
+    /// Atomically replace the store state with one fully verified bundle.
     /// Used by product-layer transactions to restore an exact known-good
     /// snapshot; merge import is not a safe rollback because of tombstones.
     func replaceSyncBundle(_ bundle: Data) throws
@@ -88,19 +78,14 @@ public protocol RadishGrainAdapter: Sendable {
     /// authentication. Legacy tombstones must not be honored because their
     /// metadata cannot be authenticated.
     func importLegacySyncBundle(_ bundle: Data) throws
-    func pairDevice() throws -> PairingOutcome
 }
 
-public extension RadishGrainAdapter {
-    func replaceSyncBundle(_: Data) throws {
-        throw AdapterError.exactRestoreUnsupported
-    }
-
+public extension SecureSyncStore {
     func migrateLegacySyncBundle(_: Data) throws -> Data {
-        throw AdapterError.legacyMigrationUnsupported
+        throw SecureSyncStoreError.legacyMigrationUnsupported
     }
 
     func importLegacySyncBundle(_: Data) throws {
-        throw AdapterError.legacyMigrationUnsupported
+        throw SecureSyncStoreError.legacyMigrationUnsupported
     }
 }

@@ -7,9 +7,9 @@ import Foundation
 // swiftlint:disable file_length
 
 /// Failures specific to the concrete local encrypted-store implementation.
-/// The protocol-level ``AdapterError`` remains limited to errors shared by
-/// every ``RadishGrainAdapter`` implementation.
-public enum LocalGrainAdapterError: Error, Equatable, Sendable {
+/// The protocol-level ``SecureSyncStoreError`` remains limited to errors shared by
+/// every ``SecureSyncStore`` implementation.
+public enum InMemorySecureSyncStoreError: Error, Equatable, Sendable {
     /// Household keys are fixed-width protocol material. Accepting a shorter
     /// or longer value would silently create a different household boundary.
     case invalidSyncSecretLength(actualBytes: Int)
@@ -21,10 +21,9 @@ public enum LocalGrainAdapterError: Error, Equatable, Sendable {
     case eventIdentityCollision(EventRef)
 }
 
-/// Local reference implementation of ``RadishGrainAdapter``. It is
+/// In-memory reference implementation of ``SecureSyncStore``. It is
 /// self-contained and cross-platform (swift-crypto), so it runs in CI and lets
-/// the product use the real sealed-object contract without a Grain runtime
-/// dependency.
+/// integrations use the sealed-object contract without a runtime dependency.
 ///
 /// In this local envelope, each object is sealed with AES-256-GCM where key‖nonce =
 /// HKDF-SHA256(sync_secret, salt = random cap_id, info = label ‖ cid_link).
@@ -35,7 +34,7 @@ public enum LocalGrainAdapterError: Error, Equatable, Sendable {
 /// remain authenticated but visible for rolling compatibility. Authenticated
 /// plaintext v2 bodies are migrated deterministically; the byte prefix
 /// `radish-ledger-v1` is therefore reserved as the protected-envelope marker.
-public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
+public final class InMemorySecureSyncStore: SecureSyncStore, @unchecked Sendable {
 
     private struct SealedObject {
         let capID: CapID
@@ -104,7 +103,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         let origin: LedgerOrigin
         let wire: LedgerEvent
 
-        var ref: EventRef { EventRef(LocalGrainAdapter.eventRefPrefix + eventID) }
+        var ref: EventRef { EventRef(InMemorySecureSyncStore.eventRefPrefix + eventID) }
     }
 
     private let lock = NSLock()
@@ -132,7 +131,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         bundleLimits: SyncBundleLimits = .default
     ) throws {
         guard syncSecret.bitCount == Self.syncSecretByteCount * 8 else {
-            throw LocalGrainAdapterError.invalidSyncSecretLength(
+            throw InMemorySecureSyncStoreError.invalidSyncSecretLength(
                 actualBytes: syncSecret.bitCount / 8
             )
         }
@@ -147,7 +146,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         bundleLimits: SyncBundleLimits = .default
     ) throws {
         guard syncSecretData.count == Self.syncSecretByteCount else {
-            throw LocalGrainAdapterError.invalidSyncSecretLength(
+            throw InMemorySecureSyncStoreError.invalidSyncSecretLength(
                 actualBytes: syncSecretData.count
             )
         }
@@ -171,7 +170,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
             canonicalBytes, using: key, nonce: nonce,
             authenticating: Self.aad(capID: capID, cidLink: cid)
         )
-        guard let combined = box.combined else { throw AdapterError.decryptionFailed }
+        guard let combined = box.combined else { throw SecureSyncStoreError.decryptionFailed }
         guard combined.count <= bundleLimits.maxObjectBytes else {
             throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
         }
@@ -201,7 +200,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         lock.lock()
         let stored = objects[capID.value]
         lock.unlock()
-        guard let object = stored else { throw AdapterError.objectNotFound(capID) }
+        guard let object = stored else { throw SecureSyncStoreError.objectNotFound(capID) }
         return try open(object)
     }
 
@@ -250,11 +249,11 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
         } else if let sequence = Self.legacySequence(from: oldEventRef.value) {
             let matches = ledger.filter { $0.wire.seq == sequence }
             guard matches.count == 1, let match = matches.first else {
-                throw AdapterError.unknownEvent(oldEventRef)
+                throw SecureSyncStoreError.unknownEvent(oldEventRef)
             }
             resolvedOldEventRef = match.ref
         } else {
-            throw AdapterError.unknownEvent(oldEventRef)
+            throw SecureSyncStoreError.unknownEvent(oldEventRef)
         }
         let needsNewVoidedEntry = !voided.contains(resolvedOldEventRef.value)
         if needsNewVoidedEntry && voided.count >= bundleLimits.maxMetadataEntryCount {
@@ -286,7 +285,7 @@ public final class LocalGrainAdapter: RadishGrainAdapter, @unchecked Sendable {
     }
 }
 
-private extension LocalGrainAdapter {
+private extension InMemorySecureSyncStore {
     private func appendLocked(
         type: String,
         body: Data,
@@ -316,7 +315,7 @@ private extension LocalGrainAdapter {
         )
         var candidateLedger = ledger
         guard !candidateLedger.contains(where: { $0.eventID == eventID }) else {
-            throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+            throw InMemorySecureSyncStoreError.eventIdentityCollision(event.ref)
         }
         candidateLedger.append(event)
         candidateLedger = Self.sortedLedger(candidateLedger)
@@ -339,7 +338,7 @@ private extension LocalGrainAdapter {
 
     private func ensureAppendCapacity() throws {
         guard nextSeq < UInt64.max - 1 else {
-            throw AdapterError.sequenceExhausted
+            throw SecureSyncStoreError.sequenceExhausted
         }
     }
 
@@ -365,7 +364,7 @@ private extension LocalGrainAdapter {
 
 // MARK: - Sync bundle serialization
 
-extension LocalGrainAdapter {
+extension InMemorySecureSyncStore {
     private struct BundleObject: Codable {
         let capID: String
         let cidLink: String
@@ -540,7 +539,7 @@ extension LocalGrainAdapter {
         for event in staged.ledger {
             if let existing = mergedByEventID[event.eventID] {
                 guard existing.wire == event.wire else {
-                    throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+                    throw InMemorySecureSyncStoreError.eventIdentityCollision(event.ref)
                 }
             } else {
                 mergedByEventID[event.eventID] = event
@@ -641,10 +640,10 @@ extension LocalGrainAdapter {
                 authenticating: Self.aad(capID: object.capID, cidLink: object.cidLink)
             )
         } catch {
-            throw AdapterError.decryptionFailed
+            throw SecureSyncStoreError.decryptionFailed
         }
         guard RadishCID.derive(plaintext) == object.cidLink else {
-            throw AdapterError.integrityCheckFailed(object.capID)
+            throw SecureSyncStoreError.integrityCheckFailed(object.capID)
         }
         return plaintext
     }
@@ -655,7 +654,7 @@ extension LocalGrainAdapter {
         descriptor: LedgerEventDescriptor,
         body: Data
     ) throws -> StoredLedgerEvent {
-        guard Self.isValidEventID(descriptor.eventID) else { throw AdapterError.malformedBundle }
+        guard Self.isValidEventID(descriptor.eventID) else { throw SecureSyncStoreError.malformedBundle }
         try validateLedgerFields(
             type: descriptor.type,
             bodyEncodedBytes: body.base64EncodedString().utf8.count,
@@ -670,9 +669,9 @@ extension LocalGrainAdapter {
             nonce: sealingMaterial.nonce,
             authenticating: try ledgerEventAAD(for: descriptor)
         )
-        guard let combined = box.combined else { throw AdapterError.decryptionFailed }
+        guard let combined = box.combined else { throw SecureSyncStoreError.decryptionFailed }
         guard let rawEventID = Self.rawEventID(from: descriptor.eventID) else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
         var envelopeData = Self.protectedLedgerEnvelopeMagic
         envelopeData.append(descriptor.origin.wireByte)
@@ -701,7 +700,7 @@ extension LocalGrainAdapter {
 
     private func stageLedgerEvent(_ wire: LedgerEvent) throws -> StoredLedgerEvent {
         guard let decodedBody = Data(base64Encoded: wire.bodyB64) else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
         if decodedBody.starts(with: Self.protectedLedgerEnvelopeMagic) {
             return try openProtectedLedgerEvent(wire)
@@ -740,13 +739,13 @@ extension LocalGrainAdapter {
             protected: true
         )
         guard let envelopeData = Data(base64Encoded: wire.bodyB64) else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
         let headerByteCount = Self.protectedLedgerEnvelopeMagic.count + 1 + Self.eventIDByteCount
         guard envelopeData.count >= headerByteCount + Self.sealedObjectOverheadBytes,
             envelopeData.starts(with: Self.protectedLedgerEnvelopeMagic)
         else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
 
         let originIndex = envelopeData.index(
@@ -754,7 +753,7 @@ extension LocalGrainAdapter {
             offsetBy: Self.protectedLedgerEnvelopeMagic.count
         )
         guard let origin = LedgerOrigin(wireByte: envelopeData[originIndex]) else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
         let eventIDStart = envelopeData.index(after: originIndex)
         let eventIDEnd = envelopeData.index(eventIDStart, offsetBy: Self.eventIDByteCount)
@@ -777,17 +776,17 @@ extension LocalGrainAdapter {
             let box = try AES.GCM.SealedBox(combined: combined)
             let receivedNonce = box.nonce.withUnsafeBytes { Data($0) }
             guard receivedNonce == sealingMaterial.nonceData else {
-                throw LocalGrainAdapterError.eventBodyAuthenticationFailed(eventRef)
+                throw InMemorySecureSyncStoreError.eventBodyAuthenticationFailed(eventRef)
             }
             _ = try AES.GCM.open(
                 box,
                 using: sealingMaterial.key,
                 authenticating: try ledgerEventAAD(for: descriptor)
             )
-        } catch let error as LocalGrainAdapterError {
+        } catch let error as InMemorySecureSyncStoreError {
             throw error
         } catch {
-            throw LocalGrainAdapterError.eventBodyAuthenticationFailed(eventRef)
+            throw InMemorySecureSyncStoreError.eventBodyAuthenticationFailed(eventRef)
         }
         return StoredLedgerEvent(eventID: eventID, origin: origin, wire: wire)
     }
@@ -882,14 +881,14 @@ extension LocalGrainAdapter {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let containsAuthenticationMetadata = json?["version"] != nil || json?["authenticationTagB64"] != nil
         if containsAuthenticationMetadata {
-            throw AdapterError.bundleAuthenticationFailed
+            throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         let decoder = JSONDecoder()
         let payload: BundlePayload
         do {
             payload = try decoder.decode(LegacyBundle.self, from: data).payload
         } catch {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
         try validatePayloadResources(payload)
         return payload
@@ -899,15 +898,15 @@ extension LocalGrainAdapter {
         try validatePayloadResources(bundle)
         let stagedObjects = try stageObjects(bundle.objects)
         if bundle.ledger.isEmpty {
-            guard bundle.nextSeq == 0 else { throw AdapterError.malformedBundle }
+            guard bundle.nextSeq == 0 else { throw SecureSyncStoreError.malformedBundle }
         } else if let maxSequence = bundle.ledger.map(\.seq).max() {
             guard maxSequence < UInt64.max,
                 bundle.nextSeq == maxSequence + 1
             else {
-                throw AdapterError.malformedBundle
+                throw SecureSyncStoreError.malformedBundle
             }
         } else {
-            throw AdapterError.malformedBundle
+            throw SecureSyncStoreError.malformedBundle
         }
 
         var stagedByEventID: [String: StoredLedgerEvent] = [:]
@@ -915,7 +914,7 @@ extension LocalGrainAdapter {
             let event = try stageLedgerEvent(wireEvent)
             if let existing = stagedByEventID[event.eventID] {
                 guard existing.wire == event.wire else {
-                    throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+                    throw InMemorySecureSyncStoreError.eventIdentityCollision(event.ref)
                 }
             } else {
                 stagedByEventID[event.eventID] = event
@@ -951,7 +950,7 @@ extension LocalGrainAdapter {
             guard stagedObjects[object.capID] == nil,
                 let combined = Data(base64Encoded: object.combinedB64)
             else {
-                throw AdapterError.malformedBundle
+                throw SecureSyncStoreError.malformedBundle
             }
             guard combined.count <= bundleLimits.maxObjectBytes else {
                 throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
@@ -979,14 +978,14 @@ extension LocalGrainAdapter {
         do {
             bundle = try decoder.decode(AuthenticatedBundle.self, from: data)
         } catch {
-            throw AdapterError.bundleAuthenticationFailed
+            throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         guard bundle.version == Self.bundleFormatVersion,
             bundle.authenticationTagB64.utf8.count == 44,
             let receivedTag = Data(base64Encoded: bundle.authenticationTagB64),
             receivedTag.count == SHA256.Digest.byteCount
         else {
-            throw AdapterError.bundleAuthenticationFailed
+            throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         let payload = bundle.payload
         try validatePayloadResources(payload)
@@ -998,7 +997,7 @@ extension LocalGrainAdapter {
                 using: bundleAuthenticationKey()
             )
         else {
-            throw AdapterError.bundleAuthenticationFailed
+            throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         return payload
     }
@@ -1167,7 +1166,7 @@ extension LocalGrainAdapter {
         var indexed: [String: StoredLedgerEvent] = [:]
         for event in events {
             guard indexed[event.eventID] == nil else {
-                throw LocalGrainAdapterError.eventIdentityCollision(event.ref)
+                throw InMemorySecureSyncStoreError.eventIdentityCollision(event.ref)
             }
             indexed[event.eventID] = event
         }
@@ -1179,12 +1178,6 @@ extension LocalGrainAdapter {
         return UInt64(value.dropFirst("seq:".count))
     }
 
-}
-
-public extension LocalGrainAdapter {
-    func pairDevice() throws -> PairingOutcome {
-        .unsupportedSingleDevice
-    }
 }
 
 // swiftlint:enable file_length
