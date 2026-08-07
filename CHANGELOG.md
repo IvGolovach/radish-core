@@ -43,6 +43,8 @@ The changes below are planned for the first public tag, `0.2.0`.
   public-API example.
 - Keep export verification repeatable after SwiftPM creates generated build
   symlinks, while continuing to reject symlinks outside generated state.
+- Limit the public package surface to sealed records, authenticated sync, and
+  QR pairing by excluding the unrelated study-bundle `SaltedHash` helper.
 
 The `0.2.0` tag will be created only after the final public commit and release
 checks are complete. Earlier version numbers were internal development
