@@ -30,8 +30,6 @@ drift; do not guess or silently broaden a claim.
   limits for untrusted bundles.
 - `Sources/RadishPrivacyKit/RadishPrivacyKit.swift`, its matching test, and
   `VERSION` must remain aligned.
-- `Sources/RadishPrivacyKit/SaltedHash.swift` has no direct test; add focused
-  coverage if it changes.
 - `Tests/RadishPrivacyKitTests/LocalGrainAdapterTests.swift` covers those wire,
   migration, merge, correction, deletion, and tamper cases.
 - `Tests/RadishPrivacyKitTests/PublicAPIUsageTests.swift` compiles the public
