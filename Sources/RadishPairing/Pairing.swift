@@ -47,7 +47,17 @@ public enum PairingError: Error, Equatable, Sendable {
 public enum PairingCoder {
     public static let currentVersion = 1
     public static let defaultTTLMillis = 15 * 60 * 1000
+    /// Maximum UTF-8 size accepted by ``decode(_:nowMs:)``.
+    public static let maximumEncodedCodeBytes = 8 * 1024
+    /// Maximum JSON size accepted after Base64 decoding.
+    public static let maximumDecodedPayloadBytes = 4 * 1024
+
     private static let prefix = "radish-pair:"
+    private static let maximumHouseholdIDBytes = 256
+    private static let maximumEncodedSecretBytes = 64
+    private static let maximumCloudShareURLBytes = 2 * 1024
+    private static let maximumHouseholdDisplayNameBytes = 256
+    private static let maximumVerificationCodeBytes = 128
 
     public static func encode(_ payload: PairingPayload) -> String {
         let encoder = JSONEncoder()
@@ -59,14 +69,26 @@ public enum PairingCoder {
     }
 
     public static func decode(_ code: String, nowMs: Int = currentTimeMs()) throws -> PairingPayload {
+        guard code.utf8.count <= maximumEncodedCodeBytes else { throw PairingError.malformed }
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix(prefix) else { throw PairingError.malformed }
-        guard let data = Data(base64Encoded: String(trimmed.dropFirst(prefix.count))),
+        guard let data = Data(base64Encoded: String(trimmed.dropFirst(prefix.count))) else {
+            throw PairingError.malformed
+        }
+        guard data.count <= maximumDecodedPayloadBytes,
             let payload = try? JSONDecoder().decode(PairingPayload.self, from: data)
         else {
             throw PairingError.malformed
         }
         guard payload.version == currentVersion else { throw PairingError.unsupportedVersion }
+        guard payload.householdId.utf8.count <= maximumHouseholdIDBytes,
+            payload.syncSecretBase64.utf8.count <= maximumEncodedSecretBytes,
+            fits(payload.cloudShareURLString, within: maximumCloudShareURLBytes),
+            fits(payload.householdDisplayName, within: maximumHouseholdDisplayNameBytes),
+            fits(payload.householdVerificationCode, within: maximumVerificationCodeBytes)
+        else {
+            throw PairingError.malformed
+        }
         guard Data(base64Encoded: payload.syncSecretBase64)?.count == 32 else { throw PairingError.badSecret }
         guard payload.expiresAtMs >= nowMs else { throw PairingError.expired }
         return payload
@@ -74,5 +96,9 @@ public enum PairingCoder {
 
     public static func currentTimeMs() -> Int {
         Int(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private static func fits(_ value: String?, within maximumBytes: Int) -> Bool {
+        value.map { $0.utf8.count <= maximumBytes } ?? true
     }
 }

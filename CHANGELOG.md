@@ -13,6 +13,8 @@ The changes below are planned for the first public tag, `0.2.0`.
   discard unauthenticated tombstone, ledger, voided-event, and sequence state.
 - Add encoded-size, item-count, identifier, event-body, per-object, and
   cumulative-object resource limits.
+- Bound pairing-code, decoded JSON, and pairing-metadata sizes before accepting
+  an untrusted payload.
 - Preserve the original ledger event when a correction cannot be appended.
 - Require household sync secrets to be exactly 32 bytes.
 - Protect ledger event bodies with AES-256-GCM while retaining the authenticated

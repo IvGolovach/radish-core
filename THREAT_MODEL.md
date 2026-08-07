@@ -58,6 +58,7 @@ exact migration.
 ### Resource Exhaustion
 
 - Oversized encoded bundles.
+- Oversized pairing codes, decoded pairing JSON, or pairing metadata.
 - Excessive object, ledger, or metadata counts.
 - Excessive identifier, event body, individual object, or cumulative object
   sizes.
@@ -82,8 +83,8 @@ Limits are enforced before expensive decoding or before state is mutated.
 - Ledger merge is deterministic by event identity, and conflicting identities
   fail before mutation.
 - Tombstones win over stale object copies.
-- Pairing payloads are deterministic for stable QR rendering, versioned, and
-  time-bounded.
+- Pairing payloads are deterministic for stable QR rendering, versioned,
+  size-bounded, and time-bounded.
 
 ## Threats Outside This Repository
 

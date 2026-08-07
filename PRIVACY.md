@@ -28,8 +28,8 @@ application.
 - Cloud transport configuration and App Store distribution.
 - Account, subscription, paywall, or analytics behavior elsewhere in the app.
 
-Radish may process receipt images or text on device or through a disclosed
-receipt-processing provider to create an editable draft. Provider behavior is
+Radish sends receipt photos through a disclosed receipt-processing provider to
+create an editable draft only after explicit permission. Provider behavior is
 described in the [Radish Privacy Policy](https://www.radish.money/privacy); it is
 not proven by this repository.
 
