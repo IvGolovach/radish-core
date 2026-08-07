@@ -5,7 +5,7 @@ Status: public decision record, June 2026.
 ## Decision
 
 Radish Core keeps its sealed-object and authenticated sync-bundle
-implementation behind `RadishGrainAdapter`. It does not depend on the Grain
+implementation behind `SecureSyncStore`. It does not depend on the Grain
 runtime.
 
 The Grain Swift SDK surface evaluated for this integration does not expose the
@@ -34,10 +34,11 @@ identities must never be silently reinterpreted.
 
 ## Swap boundary
 
-`RadishGrainAdapter` keeps product code independent of CID, sealed-object, and
-ledger details. `LocalGrainAdapter` is the current implementation of that
-contract. Transport and product-specific receipt behavior are outside Radish
-Core.
+`SecureSyncStore` keeps product code independent of CID, sealed-object, and
+ledger details. `InMemorySecureSyncStore` is the current implementation of that
+contract. These names describe behavior and deliberately make no claim of Grain
+compatibility. Transport and product-specific receipt behavior are outside
+Radish Core.
 
 This decision record explains the current architecture. It is not a claim of
 Grain protocol compatibility or proof that an App Store binary was built from

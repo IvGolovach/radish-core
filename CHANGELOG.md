@@ -26,7 +26,16 @@ The changes below are planned for the first public tag, `0.2.0`.
 
 ### Compatibility
 
-- `LocalGrainAdapter(syncSecret:)` and `init(syncSecretData:)` now throw for
+- Rename `RadishGrainAdapter` to `SecureSyncStore`, `LocalGrainAdapter` to
+  `InMemorySecureSyncStore`, `AdapterError` to `SecureSyncStoreError`, and
+  `LocalGrainAdapterError` to `InMemorySecureSyncStoreError` so the public API
+  describes its behavior without implying Grain compatibility.
+- Remove the always-unsupported `pairDevice()` storage method and
+  `PairingOutcome`; device pairing remains available through `RadishPairing`.
+- Require every `SecureSyncStore` conformer to implement exact bundle
+  replacement so product-layer rollback cannot silently degrade to an
+  unsupported default.
+- `InMemorySecureSyncStore(syncSecret:)` and `init(syncSecretData:)` now throw for
   invalid key lengths.
 - `EventRef` values are opaque `evt-v1-...` identities instead of `seq:...`.
   Legacy sequence void markers are retained only for migrated v2 events.
