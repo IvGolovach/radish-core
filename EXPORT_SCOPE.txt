@@ -23,6 +23,8 @@ SECURITY.md
 SOURCE_REVISION
 SOURCE_TREE_STATE
 Scripts/check-export-content.sh
+Scripts/check-git-secrets.sh
+Scripts/install-gitleaks.sh
 Scripts/verify-export.sh
 Sources/RadishPairing/Pairing.swift
 Sources/RadishPrivacyKit/RadishPrivacyKit.swift

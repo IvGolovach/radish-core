@@ -37,8 +37,10 @@ The exact assumptions and limits are documented in
 
 ## Build And Test
 
-Requirements: Swift 6.1 or newer, with macOS 14 or iOS 18 as the minimum Apple
-platform when integrating the libraries.
+Requirements: Swift 6.1 or newer and Gitleaks 8.30.1 or newer for complete
+repository verification, with macOS 14 or iOS 18 as the minimum Apple platform
+when integrating the libraries. Set `GITLEAKS_BIN` when the executable is not
+available on `PATH`.
 
 On macOS, select Xcode's developer directory before running Swift commands. The
 Makefile defaults to `/Applications/Xcode.app/Contents/Developer`; set
@@ -49,7 +51,8 @@ swift test
 swift test -c release
 ```
 
-On macOS, run the complete repository verification:
+On macOS, run the complete repository verification. It scans the current tree
+and complete reachable Git history for secrets before running package tests:
 
 ```sh
 make verify

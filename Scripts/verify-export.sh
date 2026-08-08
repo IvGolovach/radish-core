@@ -12,6 +12,16 @@ fail() {
   exit 1
 }
 
+is_safe_relative_path() {
+  local path="$1"
+  case "$path" in
+    ""|/*|.|..|../*|*/../*|*/..)
+      return 1
+      ;;
+  esac
+  [[ "$path" =~ ^[A-Za-z0-9._/-]+$ ]]
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --allow-development-export)
@@ -63,8 +73,13 @@ if find . \
   fail "symbolic links are not allowed outside generated SwiftPM state"
 fi
 
-actual_scope="$(mktemp)"
-trap 'unlink "$actual_scope"' EXIT INT TERM
+verification_tmp="$(mktemp -d)"
+cleanup() {
+  find "$verification_tmp" -depth -delete
+}
+trap cleanup EXIT INT TERM
+
+actual_scope="$verification_tmp/actual-scope"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git ls-files | LC_ALL=C sort > "$actual_scope"
 else
@@ -74,6 +89,28 @@ else
     -print | sed 's#^./##' | LC_ALL=C sort > "$actual_scope"
 fi
 diff -u EXPORT_SCOPE.txt "$actual_scope" || fail "repository files differ from the approved export scope"
+
+expected_manifest_paths="$verification_tmp/expected-manifest-paths"
+actual_manifest_paths="$verification_tmp/actual-manifest-paths"
+manifest_paths_unsorted="$verification_tmp/manifest-paths-unsorted"
+sed '/^EXPORT_MANIFEST\.sha256$/d' EXPORT_SCOPE.txt > "$expected_manifest_paths"
+: > "$manifest_paths_unsorted"
+
+while IFS= read -r manifest_line || [[ -n "$manifest_line" ]]; do
+  if [[ ! "$manifest_line" =~ ^[0-9a-f]{64}[[:space:]][[:space:]]([A-Za-z0-9._/-]+)$ ]]; then
+    fail "malformed export manifest entry"
+  fi
+  manifest_path="${BASH_REMATCH[1]}"
+  is_safe_relative_path "$manifest_path" \
+    || fail "unsafe path in export manifest: $manifest_path"
+  [[ "$manifest_path" != "EXPORT_MANIFEST.sha256" ]] \
+    || fail "export manifest cannot hash itself"
+  printf '%s\n' "$manifest_path" >> "$manifest_paths_unsorted"
+done < EXPORT_MANIFEST.sha256
+
+LC_ALL=C sort "$manifest_paths_unsorted" > "$actual_manifest_paths"
+diff -u "$expected_manifest_paths" "$actual_manifest_paths" \
+  || fail "export manifest paths differ from the approved export scope"
 
 shasum -a 256 -c EXPORT_MANIFEST.sha256
 
@@ -99,7 +136,7 @@ if [[ "$skip_format" != "1" ]]; then
 fi
 
 if [[ "$skip_tests" != "1" ]]; then
-  swift test --disable-sandbox
+  swift test
 fi
 
 printf 'Radish Core verification passed.\n'

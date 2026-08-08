@@ -7,6 +7,8 @@ body:
       value: |
         Radish Core does not include app UI, OCR, cloud configuration,
         subscriptions, or paywalls. See CONTRIBUTING.md for the supported scope.
+        Do not disclose suspected vulnerabilities, credentials, household sync
+        secrets, or private user data here. Follow SECURITY.md for private reports.
   - type: textarea
     id: problem
     attributes:
@@ -14,6 +16,13 @@ body:
       description: What concrete package-level problem should this solve?
     validations:
       required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Report safety
+      options:
+        - label: This request contains only synthetic data, no credentials or secrets, and is not a vulnerability report.
+          required: true
   - type: textarea
     id: proposal
     attributes:
