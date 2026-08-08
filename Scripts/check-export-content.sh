@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly PRIVATE_MARKER_PATTERN='LicenseRef-Radish-''Proprietary|OpenAIReceipt''Secrets|ReceiptProxy''Configuration|RADISH_RECEIPT_PROXY_''TOKEN|OPENAI_API_''KEY|RadishOpen''AI|RadishNorm''alize|RadishProduct''Knowledge|services/receipt-''proxy'
+readonly SENSITIVE_PATTERN='LicenseRef-Radish-''Proprietary|OpenAIReceipt''Secrets|ReceiptProxy''Configuration|RADISH_RECEIPT_PROXY_''TOKEN|OPENAI_API_''KEY|RadishOpen''AI|RadishNorm''alize|RadishProduct''Knowledge|services/receipt-''proxy|-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_live_[A-Za-z0-9]{16,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}'
 
 root="${1:-.}"
 scope_file="${2:-"$root/EXPORT_SCOPE.txt"}"
@@ -30,7 +30,11 @@ while IFS= read -r file_path; do
   candidate="$root/$file_path"
   [[ -f "$candidate" && ! -L "$candidate" ]] || fail "scope entry is not a regular file: $file_path"
 
-  if grep -aEn "$PRIVATE_MARKER_PATTERN" -- "$candidate"; then
+  if grep -aEiq "$SENSITIVE_PATTERN" -- "$candidate"; then
     fail "private, proprietary, or secret marker found in: $file_path"
+  else
+    grep_status=$?
+    [[ "$grep_status" == "1" ]] \
+      || fail "content scanner failed for: $file_path"
   fi
 done < "$scope_file"

@@ -14,6 +14,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  secrets:
+    name: Current tree and Git history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out complete history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Gitleaks
+        run: Scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
+      - name: Scan current tree and complete history
+        env:
+          GITLEAKS_BIN: ${{ runner.temp }}/gitleaks-bin/gitleaks
+        run: Scripts/check-git-secrets.sh
+
   provenance:
     name: Export scope and manifest
     runs-on: macos-15
@@ -46,9 +63,9 @@ jobs:
           swift package resolve
           git diff --exit-code -- Package.resolved
       - name: Test debug configuration
-        run: swift test --disable-sandbox
+        run: swift test
       - name: Test release configuration
-        run: swift test --disable-sandbox -c release
+        run: swift test -c release
       - name: Reverify export after SwiftPM build
         run: Scripts/verify-export.sh --skip-tests --skip-format
 
@@ -69,4 +86,4 @@ jobs:
             --workdir /workspace \
             --env HOME=/tmp \
             swift:6.1@sha256:e1cdaf7ddc9de37d8561da7a260535236694fca8c1b67d3129d47d8b180a9394 \
-            bash -lc 'swift test --disable-sandbox && swift test --disable-sandbox -c release'
+            bash -lc 'swift test && swift test -c release'

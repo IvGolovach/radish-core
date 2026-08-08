@@ -1,12 +1,15 @@
 DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 export DEVELOPER_DIR
 
-.PHONY: verify provenance dependencies format-check format test test-release
+.PHONY: verify provenance secrets dependencies format-check format test test-release
 
-verify: provenance dependencies format-check test test-release
+verify: provenance secrets dependencies format-check test test-release
 
 provenance:
 	Scripts/verify-export.sh --skip-tests --skip-format
+
+secrets:
+	Scripts/check-git-secrets.sh
 
 dependencies:
 	swift package resolve
@@ -19,7 +22,7 @@ format:
 	xcrun swift-format format --configuration .swift-format --in-place --recursive Sources Tests Package.swift
 
 test:
-	swift test --disable-sandbox
+	swift test
 
 test-release:
-	swift test --disable-sandbox -c release
+	swift test -c release

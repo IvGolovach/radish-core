@@ -73,9 +73,9 @@ handoff. On macOS, ensure `DEVELOPER_DIR` selects Xcode; the Makefile does this
 automatically.
 
 ```sh
-swift test --disable-sandbox --filter 'RadishPrivacyKitTests.InMemorySecureSyncStoreTests'
-swift test --disable-sandbox --filter 'RadishPairingTests.PairingTests'
-swift test --disable-sandbox --filter 'RadishPrivacyKitTests.PublicAPIUsageTests'
+swift test --filter 'RadishPrivacyKitTests.InMemorySecureSyncStoreTests'
+swift test --filter 'RadishPairingTests.PairingTests'
+swift test --filter 'RadishPrivacyKitTests.PublicAPIUsageTests'
 swift test
 ```
 

@@ -8,6 +8,9 @@ The changes below are planned for the first public tag, `0.2.0`.
 
 ### Security
 
+- Make publication checks fail closed on manifest coverage and scanner errors,
+  scan both the current tree and complete Git history with a checksum-pinned
+  Gitleaks release, redact matching content, and retain SwiftPM sandboxing.
 - Authenticate current sync-bundle manifests before state mutation.
 - Restrict legacy migration to individually authenticated sealed objects and
   discard unauthenticated tombstone, ledger, voided-event, and sequence state.
