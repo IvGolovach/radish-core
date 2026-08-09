@@ -15,10 +15,6 @@ The changes below are planned for the first public tag, `0.2.0`.
   contributor-controlled suppressions, require Gitleaks 8.30.1 or newer, and
   fail closed on repository enumeration, symlink traversal, or ambiguous source
   revision data.
-- Preserve the legacy secret-scan status only while branch protection migrates
-  to the distinct trusted workflow context; remove the compatibility workflow
-  immediately after the protected context is switched, with export tests pinning
-  every workflow helper path used during the transition.
 - Authenticate current sync-bundle manifests before state mutation.
 - Restrict legacy migration to individually authenticated sealed objects and
   discard unauthenticated tombstone, ledger, voided-event, and sequence state.
