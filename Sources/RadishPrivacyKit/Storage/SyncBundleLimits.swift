@@ -57,6 +57,16 @@ public struct SyncBundleLimits: Equatable, Sendable {
     }
 }
 
+extension SyncBundleLimits {
+    static func maximumBase64Length(forDecodedByteCount byteCount: Int) -> Int {
+        let (groups, overflow) = byteCount.addingReportingOverflow(2)
+        guard !overflow else { return Int.max }
+        let (encodedLength, multiplicationOverflow) = (groups / 3)
+            .multipliedReportingOverflow(by: 4)
+        return multiplicationOverflow ? Int.max : encodedLength
+    }
+}
+
 /// The bounded resource that caused a bundle operation to be rejected.
 public enum SyncBundleResource: String, Equatable, Sendable {
     case encodedBytes

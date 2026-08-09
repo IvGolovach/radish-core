@@ -14,23 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  secrets:
-    name: Current tree and Git history
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out complete history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install pinned Gitleaks
-        run: Scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
-      - name: Scan current tree and complete history
-        env:
-          GITLEAKS_BIN: ${{ runner.temp }}/gitleaks-bin/gitleaks
-        run: Scripts/check-git-secrets.sh
-
   provenance:
     name: Export scope and manifest
     runs-on: macos-15

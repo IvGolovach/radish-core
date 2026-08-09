@@ -878,9 +878,15 @@ extension InMemorySecureSyncStore {
 
     private func decodedLegacyPayload(from data: Data) throws -> BundlePayload {
         try validateEncodedBundleSize(data)
-        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let containsAuthenticationMetadata = json?["version"] != nil || json?["authenticationTagB64"] != nil
-        if containsAuthenticationMetadata {
+        let preflight: SyncBundleJSONPreflight.Result
+        do {
+            preflight = try preflightBundleJSON(data)
+        } catch let error as SyncBundleError {
+            throw error
+        } catch {
+            throw SecureSyncStoreError.malformedBundle
+        }
+        if preflight.containsAuthenticationMetadata {
             throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         let decoder = JSONDecoder()
@@ -941,7 +947,7 @@ extension InMemorySecureSyncStore {
             }
             guard
                 object.combinedB64.utf8.count
-                    <= Self.maximumBase64Length(
+                    <= SyncBundleLimits.maximumBase64Length(
                         forDecodedByteCount: bundleLimits.maxObjectBytes
                     )
             else {
@@ -973,6 +979,13 @@ extension InMemorySecureSyncStore {
 
     private func decodedAuthenticatedPayload(from data: Data) throws -> BundlePayload {
         try validateEncodedBundleSize(data)
+        do {
+            _ = try preflightBundleJSON(data)
+        } catch let error as SyncBundleError {
+            throw error
+        } catch {
+            throw SecureSyncStoreError.bundleAuthenticationFailed
+        }
         let decoder = JSONDecoder()
         let bundle: AuthenticatedBundle
         do {
@@ -1000,6 +1013,16 @@ extension InMemorySecureSyncStore {
             throw SecureSyncStoreError.bundleAuthenticationFailed
         }
         return payload
+    }
+
+    private func preflightBundleJSON(_ data: Data) throws -> SyncBundleJSONPreflight.Result {
+        try SyncBundleJSONPreflight.validate(
+            data,
+            limits: bundleLimits,
+            maximumEventBodyEncodedBytes: Self.maximumProtectedEventBodyEncodedBytes(
+                bundleLimits.maxEventBodyEncodedBytes
+            )
+        )
     }
 
     private func validateEncodedBundleSize(_ data: Data) throws {
@@ -1057,13 +1080,6 @@ extension InMemorySecureSyncStore {
             }
             totalBytes = newTotal
         }
-    }
-
-    private static func maximumBase64Length(forDecodedByteCount byteCount: Int) -> Int {
-        let (groups, overflow) = byteCount.addingReportingOverflow(2)
-        guard !overflow else { return Int.max }
-        let (encodedLength, multiplicationOverflow) = (groups / 3).multipliedReportingOverflow(by: 4)
-        return multiplicationOverflow ? Int.max : encodedLength
     }
 
     private func authenticationTag(for payload: Data) -> Data {

@@ -3,6 +3,8 @@
 .github/ISSUE_TEMPLATE/feature_request.yml
 .github/PULL_REQUEST_TEMPLATE.md
 .github/workflows/ci.yml
+.github/workflows/secret-scan-migration.yml
+.github/workflows/trusted-secret-scan.yml
 .gitignore
 .radish-core-export
 .swift-format
@@ -31,6 +33,8 @@ Sources/RadishPrivacyKit/RadishPrivacyKit.swift
 Sources/RadishPrivacyKit/Storage/InMemorySecureSyncStore.swift
 Sources/RadishPrivacyKit/Storage/RadishCID.swift
 Sources/RadishPrivacyKit/Storage/SecureSyncStore.swift
+Sources/RadishPrivacyKit/Storage/SyncBundleJSONCursor.swift
+Sources/RadishPrivacyKit/Storage/SyncBundleJSONPreflight.swift
 Sources/RadishPrivacyKit/Storage/SyncBundleLimits.swift
 THREAT_MODEL.md
 Tests/RadishPairingTests/PairingTests.swift

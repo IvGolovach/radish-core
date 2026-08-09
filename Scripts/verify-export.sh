@@ -57,7 +57,10 @@ for required_file in \
 done
 
 grep -qx 'radish-core-export:v1' .radish-core-export || fail "invalid export marker"
-grep -Eq '^[0-9a-f]{40}$' SOURCE_REVISION || fail "SOURCE_REVISION is not a full Git commit"
+if [[ "$(wc -c < SOURCE_REVISION)" -ne 41 || "$(wc -l < SOURCE_REVISION)" -ne 1 ]] \
+  || ! grep -qxE '[0-9a-f]{40}' SOURCE_REVISION; then
+  fail "SOURCE_REVISION is not exactly one full Git commit"
+fi
 grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' VERSION || fail "VERSION is not semantic"
 
 source_tree_state="$(tr -d '\r\n' < SOURCE_TREE_STATE)"
@@ -66,12 +69,13 @@ if [[ "$source_tree_state" != "clean" ]]; then
     || fail "publishable exports must record a clean source tree"
 fi
 
-if find . \
+if ! symlink_path="$(find . \
   \( -path './.build' -o -path './.swiftpm' \) -type d -prune -o \
-  -type l -print -quit \
-  | grep -q .; then
-  fail "symbolic links are not allowed outside generated SwiftPM state"
+  -type l -print -quit)"; then
+  fail "failed to inspect symbolic links"
 fi
+[[ -z "$symlink_path" ]] \
+  || fail "symbolic links are not allowed outside generated SwiftPM state"
 
 verification_tmp="$(mktemp -d)"
 cleanup() {

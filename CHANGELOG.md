@@ -11,11 +11,21 @@ The changes below are planned for the first public tag, `0.2.0`.
 - Make publication checks fail closed on manifest coverage and scanner errors,
   scan both the current tree and complete Git history with a checksum-pinned
   Gitleaks release, redact matching content, and retain SwiftPM sandboxing.
+- Run pull-request secret scanning from trusted base-branch code, reject
+  contributor-controlled suppressions, require Gitleaks 8.30.1 or newer, and
+  fail closed on repository enumeration, symlink traversal, or ambiguous source
+  revision data.
+- Preserve the legacy secret-scan status only while branch protection migrates
+  to the distinct trusted workflow context; remove the compatibility workflow
+  immediately after the protected context is switched, with export tests pinning
+  every workflow helper path used during the transition.
 - Authenticate current sync-bundle manifests before state mutation.
 - Restrict legacy migration to individually authenticated sealed objects and
   discard unauthenticated tombstone, ledger, voided-event, and sequence state.
 - Add encoded-size, item-count, identifier, event-body, per-object, and
   cumulative-object resource limits.
+- Enforce sync-bundle structural counts and field limits with a streaming JSON
+  preflight before Foundation materializes authenticated or legacy bundles.
 - Bound pairing-code, decoded JSON, and pairing-metadata sizes before accepting
   an untrusted payload.
 - Preserve the original ledger event when a correction cannot be appended.
@@ -45,6 +55,8 @@ The changes below are planned for the first public tag, `0.2.0`.
 - The outer sync bundle remains version 2 so earlier clients can authenticate,
   preserve, merge, and re-export protected event bodies. Earlier clients cannot
   precisely correct a new opaque event reference.
+- Sync-bundle preflight rejects unknown fields and duplicate keys. Bundles with
+  fields outside the version 2 schema are refused before decoding.
 
 ### Repository
 

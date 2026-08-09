@@ -989,6 +989,193 @@ extension InMemorySecureSyncStoreTests {
         XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
     }
 
+    func testAuthenticatedObjectCountIsRejectedBeforeElementDecoding() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 33, count: 32),
+            bundleLimits: Self.testLimits(maxObjectCount: 1)
+        )
+        let denseMalformedObjects = Self.authenticatedJSON(objects: "[{},{}]")
+
+        XCTAssertThrowsError(try target.importSyncBundle(denseMalformedObjects)) { error in
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.objects))
+        }
+    }
+
+    func testEscapedLedgerKeyCannotBypassPredecodeCountLimit() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 37, count: 32),
+            bundleLimits: Self.testLimits(maxLedgerEventCount: 1)
+        )
+        let denseMalformedLedger = Self.authenticatedJSON(
+            ledgerKey: #"ledg\u0065r"#,
+            ledger: "[{},{}]"
+        )
+
+        XCTAssertThrowsError(try target.importSyncBundle(denseMalformedLedger)) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.ledgerEvents)
+            )
+        }
+    }
+
+    func testUnauthenticatedUnknownContainerIsRejectedBeforeDecoding() throws {
+        let secretData = Data(repeating: 38, count: 32)
+        let source = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let bundle = try XCTUnwrap(String(data: source.exportSyncBundle(), encoding: .utf8))
+        let injected = Data(
+            bundle.replacingOccurrences(
+                of: "{", with: "{\"ignored\":[{},{}],", options: [],
+                range: bundle.startIndex..<bundle.index(after: bundle.startIndex)
+            ).utf8
+        )
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+
+        XCTAssertThrowsError(try target.importSyncBundle(injected)) { error in
+            XCTAssertEqual(error as? SecureSyncStoreError, .bundleAuthenticationFailed)
+        }
+    }
+
+    func testDuplicateRootKeyIsRejectedBeforeDecoding() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 41, count: 32),
+            bundleLimits: Self.testLimits()
+        )
+        let json = try XCTUnwrap(
+            String(data: Self.authenticatedJSON(), encoding: .utf8)
+        )
+        let duplicated = Data(
+            json.replacingOccurrences(
+                of: #""objects":[]"#,
+                with: #""objects":[],"objects":[]"#
+            ).utf8
+        )
+
+        XCTAssertThrowsError(try target.importSyncBundle(duplicated)) { error in
+            XCTAssertEqual(error as? SecureSyncStoreError, .bundleAuthenticationFailed)
+        }
+    }
+
+    func testLegacyObjectCountIsRejectedBeforeFoundationMaterialization() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 34, count: 32),
+            bundleLimits: Self.testLimits(maxObjectCount: 1)
+        )
+        let denseMalformedObjects = Self.legacyJSON(objects: "[{},{}]")
+
+        XCTAssertThrowsError(try target.migrateLegacySyncBundle(denseMalformedObjects)) { error in
+            XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.objects))
+        }
+    }
+
+    func testLegacyNullTombstonesRemainMigratable() throws {
+        let secretData = Data(repeating: 40, count: 32)
+        let source = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let incoming = try source.putPrivateObject(canonicalBytes: Data("incoming".utf8))
+        let legacy = Self.mutatingJSON(
+            Self.legacyJSON(from: try source.exportSyncBundle())
+        ) {
+            $0["tombstones"] = NSNull()
+        }
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+
+        _ = try target.migrateLegacySyncBundle(legacy)
+
+        XCTAssertEqual(
+            try target.openPrivateObject(capID: incoming.capID),
+            Data("incoming".utf8)
+        )
+    }
+
+    func testIdentifierLengthIsRejectedBeforeObjectDecoding() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 35, count: 32),
+            bundleLimits: Self.testLimits(maxObjectBytes: 64)
+        )
+        let oversizedIdentifier = String(repeating: "a", count: 257)
+        let malformedObject = Self.authenticatedJSON(
+            objects: "[{\"capID\":\"\(oversizedIdentifier)\"}]"
+        )
+
+        XCTAssertThrowsError(try target.importSyncBundle(malformedObject)) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.identifierBytes)
+            )
+        }
+    }
+
+    func testCumulativeObjectBytesAreBoundedBeforeObjectDecoding() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 39, count: 32),
+            bundleLimits: Self.testLimits(
+                maxObjectCount: 3,
+                maxObjectBytes: 64,
+                maxCumulativeObjectBytes: 4
+            )
+        )
+        let malformedObjects = Self.authenticatedJSON(
+            objects: [
+                "[{\"capID\":\"a\",\"cidLink\":\"b\",\"combinedB64\":\"AAAAAA==\"}",
+                ",{\"capID\":\"c\",\"cidLink\":\"d\",\"combinedB64\":\"AAAAAA==\"}",
+                ",{\"capID\":\"e\",\"cidLink\":\"f\",\"combinedB64\":\"AAAAAA==\"}]"
+            ].joined()
+        )
+
+        XCTAssertThrowsError(try target.importSyncBundle(malformedObjects)) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.cumulativeObjectBytes)
+            )
+        }
+    }
+
+    func testPreflightCountsDecodedBase64BytesBeforeFoundationMaterialization() throws {
+        let limits = Self.testLimits(
+            maxObjectCount: 3,
+            maxObjectBytes: 64,
+            maxCumulativeObjectBytes: 4
+        )
+        let encodedAtOldAllowance = Self.authenticatedJSON(
+            objects: [
+                "[{\"capID\":\"a\",\"cidLink\":\"b\",\"combinedB64\":\"AAAAAA==\"}",
+                ",{\"capID\":\"c\",\"cidLink\":\"d\",\"combinedB64\":\"AAAAAA==\"}",
+                ",{\"capID\":\"e\",\"cidLink\":\"f\",\"combinedB64\":\"AAAA\"}]"
+            ].joined()
+        )
+
+        XCTAssertThrowsError(
+            try SyncBundleJSONPreflight.validate(
+                encodedAtOldAllowance,
+                limits: limits,
+                maximumEventBodyEncodedBytes: 1_128
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.cumulativeObjectBytes)
+            )
+        }
+    }
+
+    func testEventBodyLengthIsRejectedBeforeLedgerElementDecoding() throws {
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 36, count: 32),
+            bundleLimits: Self.testLimits()
+        )
+        let oversizedBody = String(repeating: "A", count: 1_129)
+        let malformedLedger = Self.authenticatedJSON(
+            ledger: "[{\"bodyB64\":\"\(oversizedBody)\"}]"
+        )
+
+        XCTAssertThrowsError(try target.importSyncBundle(malformedLedger)) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.eventBodyBytes)
+            )
+        }
+    }
+
     func testDefaultObjectBudgetLeavesEncodedBundleHeadroom() {
         let limits = SyncBundleLimits.default
         let base64ObjectBytes = 4 * ((limits.maxCumulativeObjectBytes + 2) / 3)
@@ -1268,6 +1455,34 @@ extension InMemorySecureSyncStoreTests {
             $0.removeValue(forKey: "version")
             $0.removeValue(forKey: "authenticationTagB64")
         }
+    }
+
+    private static func authenticatedJSON(
+        objects: String = "[]",
+        ledgerKey: String = "ledger",
+        ledger: String = "[]"
+    ) -> Data {
+        let fields = [
+            #""authenticationTagB64":"""#,
+            "\"\(ledgerKey)\":\(ledger)",
+            #""nextSeq":0"#,
+            "\"objects\":\(objects)",
+            #""tombstones":[]"#,
+            #""version":2"#,
+            #""voided":[]"#
+        ]
+        return Data(("{" + fields.joined(separator: ",") + "}").utf8)
+    }
+
+    private static func legacyJSON(objects: String) -> Data {
+        let fields = [
+            #""ledger":[]"#,
+            #""nextSeq":0"#,
+            "\"objects\":\(objects)",
+            #""tombstones":[]"#,
+            #""voided":[]"#
+        ]
+        return Data(("{" + fields.joined(separator: ",") + "}").utf8)
     }
 
     private static func resignedJSON(
