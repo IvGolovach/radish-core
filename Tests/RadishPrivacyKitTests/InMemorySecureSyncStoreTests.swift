@@ -599,6 +599,192 @@ final class InMemorySecureSyncStoreTests: XCTestCase {
         let active = store.activeEvents()
         XCTAssertFalse(active.contains(first))
         XCTAssertTrue(active.contains(correction))
+
+        let correctedAgain = try store.putPrivateObject(canonicalBytes: Data("v3".utf8))
+        XCTAssertThrowsError(
+            try store.correct(oldEventRef: first, newPayloadCID: correctedAgain.payloadCID)
+        ) { error in
+            XCTAssertEqual(error as? SecureSyncStoreError, .unknownEvent(first))
+        }
+        XCTAssertEqual(store.activeEvents(), [correction])
+    }
+
+    func testCorrectionRejectsMissingOrTombstonedReplacementWithoutVoidingOriginal() throws {
+        let store = InMemorySecureSyncStore()
+        let original = try store.appendPrivateEvent(type: "PurchaseAppend", body: Data("v1".utf8))
+        let missingCID = PayloadCID("cidv1-sha256-" + String(repeating: "a", count: 64))
+        let beforeMissingCorrection = try store.exportSyncBundle()
+
+        XCTAssertThrowsError(
+            try store.correct(oldEventRef: original, newPayloadCID: missingCID)
+        ) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .replacementObjectNotFound(missingCID)
+            )
+        }
+        XCTAssertEqual(store.activeEvents(), [original])
+        XCTAssertEqual(try store.exportSyncBundle(), beforeMissingCorrection)
+
+        let tombstoned = try store.putPrivateObject(canonicalBytes: Data("deleted".utf8))
+        try store.removePrivateObject(capID: tombstoned.capID)
+        let beforeTombstonedCorrection = try store.exportSyncBundle()
+
+        XCTAssertThrowsError(
+            try store.correct(oldEventRef: original, newPayloadCID: tombstoned.payloadCID)
+        ) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .replacementObjectNotFound(tombstoned.payloadCID)
+            )
+        }
+        XCTAssertEqual(store.activeEvents(), [original])
+        XCTAssertEqual(try store.exportSyncBundle(), beforeTombstonedCorrection)
+    }
+
+    func testCorrectionReplacementCannotBeRemovedWhileCorrectionIsActive() throws {
+        let store = InMemorySecureSyncStore()
+        let original = try store.appendPrivateEvent(type: "PurchaseAppend", body: Data("v1".utf8))
+        let replacement = try store.putPrivateObject(canonicalBytes: Data("v2".utf8))
+        let correction = try store.correct(
+            oldEventRef: original,
+            newPayloadCID: replacement.payloadCID
+        )
+        let beforeRemoval = try store.exportSyncBundle()
+
+        XCTAssertThrowsError(try store.removePrivateObject(capID: replacement.capID)) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .replacementObjectNotFound(replacement.payloadCID)
+            )
+        }
+        XCTAssertEqual(store.activeEvents(), [correction])
+        XCTAssertEqual(try store.exportSyncBundle(), beforeRemoval)
+        XCTAssertEqual(
+            try store.openPrivateObject(capID: replacement.capID),
+            Data("v2".utf8)
+        )
+    }
+
+    func testAuthenticatedBundleRejectsActiveCorrectionWithoutReplacementAtomically() throws {
+        let secretData = Data(repeating: 0x74, count: 32)
+        let source = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let original = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("v1".utf8))
+        let replacement = try source.putPrivateObject(canonicalBytes: Data("v2".utf8))
+        _ = try source.correct(oldEventRef: original, newPayloadCID: replacement.payloadCID)
+        let invalidBundle = try Self.resignedJSON(
+            source.exportSyncBundle(),
+            secretData: secretData
+        ) { json in
+            var objects = json["objects"] as? [[String: Any]] ?? []
+            objects.removeAll { $0["cidLink"] as? String == replacement.payloadCID.value }
+            json["objects"] = objects
+        }
+
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
+        let beforeImport = try target.exportSyncBundle()
+        for applyBundle in [target.replaceSyncBundle, target.importSyncBundle] {
+            XCTAssertThrowsError(try applyBundle(invalidBundle)) { error in
+                XCTAssertEqual(
+                    error as? SecureSyncStoreError,
+                    .replacementObjectNotFound(replacement.payloadCID)
+                )
+            }
+            XCTAssertEqual(try target.exportSyncBundle(), beforeImport)
+            XCTAssertEqual(
+                try target.openPrivateObject(capID: healthy.capID),
+                Data("healthy".utf8)
+            )
+        }
+    }
+
+    func testConcurrentCorrectionsConvergeToOneDeterministicActiveWinner() throws {
+        let secretData = Data(repeating: 0x72, count: 32)
+        let seed = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let original = try seed.appendPrivateEvent(type: "PurchaseAppend", body: Data("v1".utf8))
+        let replacementA = try seed.putPrivateObject(canonicalBytes: Data("v2-a".utf8))
+        let replacementB = try seed.putPrivateObject(canonicalBytes: Data("v2-b".utf8))
+        let seedBundle = try seed.exportSyncBundle()
+
+        let deviceA = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let deviceB = try InMemorySecureSyncStore(syncSecretData: secretData)
+        try deviceA.replaceSyncBundle(seedBundle)
+        try deviceB.replaceSyncBundle(seedBundle)
+        let correctionA = try deviceA.correct(
+            oldEventRef: original,
+            newPayloadCID: replacementA.payloadCID
+        )
+        let correctionB = try deviceB.correct(
+            oldEventRef: original,
+            newPayloadCID: replacementB.payloadCID
+        )
+        let winner = correctionA.value > correctionB.value ? correctionA : correctionB
+        let loser = winner == correctionA ? correctionB : correctionA
+
+        let mergedAB = try InMemorySecureSyncStore(syncSecretData: secretData)
+        try mergedAB.replaceSyncBundle(deviceA.exportSyncBundle())
+        try mergedAB.importSyncBundle(deviceB.exportSyncBundle())
+        let mergedBA = try InMemorySecureSyncStore(syncSecretData: secretData)
+        try mergedBA.replaceSyncBundle(deviceB.exportSyncBundle())
+        try mergedBA.importSyncBundle(deviceA.exportSyncBundle())
+
+        XCTAssertEqual(mergedAB.activeEvents(), [winner])
+        XCTAssertEqual(mergedBA.activeEvents(), [winner])
+        XCTAssertEqual(try mergedAB.exportSyncBundle(), try mergedBA.exportSyncBundle())
+
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: mergedAB.exportSyncBundle()) as? [String: Any]
+        )
+        let ledger = try XCTUnwrap(json["ledger"] as? [[String: Any]])
+        let voided = try XCTUnwrap(json["voided"] as? [String])
+        XCTAssertEqual(ledger.count, 3, "both corrections remain in the audit ledger")
+        XCTAssertTrue(voided.contains(loser.value))
+    }
+
+    func testLegacySequenceAliasCannotCorrectNativeEvent() throws {
+        let store = InMemorySecureSyncStore()
+        let native = try store.appendPrivateEvent(type: "PurchaseAppend", body: Data("native".utf8))
+        let replacement = try store.putPrivateObject(canonicalBytes: Data("replacement".utf8))
+        let before = try store.exportSyncBundle()
+
+        XCTAssertThrowsError(
+            try store.correct(
+                oldEventRef: EventRef("seq:0"),
+                newPayloadCID: replacement.payloadCID
+            )
+        )
+        XCTAssertEqual(store.activeEvents(), [native])
+        XCTAssertEqual(try store.exportSyncBundle(), before)
+    }
+
+    func testLegacySequenceAliasSelectsOnlyLegacyEventWhenSequenceCollides() throws {
+        let secretData = Data(repeating: 0x73, count: 32)
+        let source = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let native = try source.appendPrivateEvent(type: "PurchaseAppend", body: Data("native".utf8))
+        let replacement = try source.putPrivateObject(canonicalBytes: Data("replacement".utf8))
+        let mixedBundle = try Self.resignedJSON(
+            source.exportSyncBundle(),
+            secretData: secretData
+        ) { json in
+            var ledger = json["ledger"] as? [[String: Any]] ?? []
+            ledger.append([
+                "seq": 0,
+                "type": "LegacyPurchaseAppend",
+                "bodyB64": Data("legacy".utf8).base64EncodedString()
+            ])
+            json["ledger"] = ledger
+            json["nextSeq"] = 1
+        }
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        try target.replaceSyncBundle(mixedBundle)
+
+        let correction = try target.correct(
+            oldEventRef: EventRef("seq:0"),
+            newPayloadCID: replacement.payloadCID
+        )
+
+        XCTAssertEqual(Set(target.activeEvents()), Set([native, correction]))
     }
 
     func testCorrectUnknownThrows() {
@@ -617,6 +803,7 @@ final class InMemorySecureSyncStoreTests: XCTestCase {
         let store = InMemorySecureSyncStore(
             bundleLimits: Self.testLimits(maxLedgerEventCount: 1)
         )
+        let replacement = try store.putPrivateObject(canonicalBytes: Data("v2".utf8))
         let original = try store.appendPrivateEvent(
             type: "PurchaseAppend",
             body: Data("v1".utf8)
@@ -625,7 +812,7 @@ final class InMemorySecureSyncStoreTests: XCTestCase {
         XCTAssertThrowsError(
             try store.correct(
                 oldEventRef: original,
-                newPayloadCID: PayloadCID("cidv1-sha256-00")
+                newPayloadCID: replacement.payloadCID
             )
         ) { error in
             XCTAssertEqual(error as? SyncBundleError, .bundleResourceLimitExceeded(.ledgerEvents))
@@ -1311,11 +1498,15 @@ extension InMemorySecureSyncStoreTests {
     func testCorrectionEncodedSizeFailureDoesNotVoidOriginalEvent() throws {
         let secretData = Data(repeating: 32, count: 32)
         let body = Data(repeating: 0x47, count: 64)
-        let payloadCID = PayloadCID("cidv1-sha256-" + String(repeating: "a", count: 64))
+        let replacementBytes = Data("replacement".utf8)
         let measuring = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let measuredReplacement = try measuring.putPrivateObject(canonicalBytes: replacementBytes)
         let measuredOriginal = try measuring.appendPrivateEvent(type: "PurchaseAppend", body: body)
         let originalSize = try measuring.exportSyncBundle().count
-        _ = try measuring.correct(oldEventRef: measuredOriginal, newPayloadCID: payloadCID)
+        _ = try measuring.correct(
+            oldEventRef: measuredOriginal,
+            newPayloadCID: measuredReplacement.payloadCID
+        )
         let correctedSize = try measuring.exportSyncBundle().count
         XCTAssertGreaterThan(correctedSize, originalSize)
         let encodedLimit = originalSize + ((correctedSize - originalSize) / 2)
@@ -1324,11 +1515,12 @@ extension InMemorySecureSyncStoreTests {
             syncSecretData: secretData,
             bundleLimits: Self.testLimits(maxEncodedBytes: encodedLimit)
         )
+        let replacement = try store.putPrivateObject(canonicalBytes: replacementBytes)
         let original = try store.appendPrivateEvent(type: "PurchaseAppend", body: body)
         let beforeBundle = try store.exportSyncBundle()
 
         XCTAssertThrowsError(
-            try store.correct(oldEventRef: original, newPayloadCID: payloadCID)
+            try store.correct(oldEventRef: original, newPayloadCID: replacement.payloadCID)
         ) { error in
             XCTAssertEqual(
                 error as? SyncBundleError,

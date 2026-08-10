@@ -243,18 +243,27 @@ public final class InMemorySecureSyncStore: SecureSyncStore, @unchecked Sendable
     public func correct(oldEventRef: EventRef, newPayloadCID: PayloadCID) throws -> EventRef {
         lock.lock()
         defer { lock.unlock() }
-        let resolvedOldEventRef: EventRef
-        if ledger.contains(where: { $0.ref == oldEventRef }) {
-            resolvedOldEventRef = oldEventRef
+        let resolvedOldEvent: StoredLedgerEvent
+        if let exactMatch = ledger.first(where: { $0.ref == oldEventRef }) {
+            resolvedOldEvent = exactMatch
         } else if let sequence = Self.legacySequence(from: oldEventRef.value) {
-            let matches = ledger.filter { $0.wire.seq == sequence }
+            let matches = ledger.filter {
+                $0.origin == .legacyV2 && $0.wire.seq == sequence
+            }
             guard matches.count == 1, let match = matches.first else {
                 throw SecureSyncStoreError.unknownEvent(oldEventRef)
             }
-            resolvedOldEventRef = match.ref
+            resolvedOldEvent = match
         } else {
             throw SecureSyncStoreError.unknownEvent(oldEventRef)
         }
+        guard !Self.isVoided(resolvedOldEvent, in: voided) else {
+            throw SecureSyncStoreError.unknownEvent(oldEventRef)
+        }
+        guard objects.values.contains(where: { $0.cidLink == newPayloadCID }) else {
+            throw SecureSyncStoreError.replacementObjectNotFound(newPayloadCID)
+        }
+        let resolvedOldEventRef = resolvedOldEvent.ref
         let needsNewVoidedEntry = !voided.contains(resolvedOldEventRef.value)
         if needsNewVoidedEntry && voided.count >= bundleLimits.maxMetadataEntryCount {
             throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
@@ -272,15 +281,10 @@ public final class InMemorySecureSyncStore: SecureSyncStore, @unchecked Sendable
     public func activeEvents() -> [EventRef] {
         lock.lock()
         defer { lock.unlock() }
+        let effectiveVoided = Self.resolvingCorrectionConflicts(in: ledger, preserving: voided)
         return
             ledger
-            .filter { event in
-                let exactEventIsVoided = voided.contains(event.ref.value)
-                let legacySequenceIsVoided =
-                    event.origin == .legacyV2
-                    && voided.contains("seq:\(event.wire.seq)")
-                return !exactEventIsVoided && !legacySequenceIsVoided
-            }
+            .filter { !Self.isVoided($0, in: effectiveVoided) }
             .map(\.ref)
     }
 }
@@ -323,6 +327,10 @@ private extension InMemorySecureSyncStore {
         if let eventRefToVoid {
             candidateVoided.insert(eventRefToVoid)
         }
+        candidateVoided = Self.resolvingCorrectionConflicts(
+            in: candidateLedger,
+            preserving: candidateVoided
+        )
         _ = try validateState(
             objects: objects,
             ledger: candidateLedger,
@@ -549,6 +557,10 @@ extension InMemorySecureSyncStore {
 
         var mergedVoided = voided
         mergedVoided.formUnion(staged.voided)
+        mergedVoided = Self.resolvingCorrectionConflicts(
+            in: mergedLedger,
+            preserving: mergedVoided
+        )
         guard mergedLedger.count <= bundleLimits.maxLedgerEventCount else {
             throw SyncBundleError.bundleResourceLimitExceeded(.ledgerEvents)
         }
@@ -581,6 +593,11 @@ extension InMemorySecureSyncStore {
         tombstones: Set<String>
     ) throws -> Data {
         try validateObjectState(objects)
+        try validateCorrectionReplacementState(
+            objects: objects,
+            ledger: ledger,
+            voided: voided
+        )
         let bundleObjects = objects.values.map {
             BundleObject(
                 capID: $0.capID.value,
@@ -927,10 +944,14 @@ extension InMemorySecureSyncStore {
             }
         }
         let stagedLedger = Self.sortedLedger(Array(stagedByEventID.values))
+        let stagedVoided = Self.resolvingCorrectionConflicts(
+            in: stagedLedger,
+            preserving: Set(bundle.voided)
+        )
         return StagedBundle(
             objects: stagedObjects,
             ledger: stagedLedger,
-            voided: Set(bundle.voided),
+            voided: stagedVoided,
             nextSeq: bundle.nextSeq,
             tombstones: Set(bundle.tombstones)
         )
@@ -1082,6 +1103,29 @@ extension InMemorySecureSyncStore {
         }
     }
 
+    private func validateCorrectionReplacementState(
+        objects: [String: SealedObject],
+        ledger: [StoredLedgerEvent],
+        voided: Set<String>
+    ) throws {
+        let effectiveVoided = Self.resolvingCorrectionConflicts(
+            in: ledger,
+            preserving: voided
+        )
+        let availablePayloadCIDs = Set(objects.values.map { $0.cidLink.value })
+        for event in ledger
+        where event.wire.type == "Correction" && !Self.isVoided(event, in: effectiveVoided) {
+            guard let payloadCIDLink = event.wire.payloadCIDLink else {
+                throw SecureSyncStoreError.malformedBundle
+            }
+            guard availablePayloadCIDs.contains(payloadCIDLink) else {
+                throw SecureSyncStoreError.replacementObjectNotFound(
+                    PayloadCID(payloadCIDLink)
+                )
+            }
+        }
+    }
+
     private func authenticationTag(for payload: Data) -> Data {
         Data(HMAC<SHA256>.authenticationCode(for: payload, using: bundleAuthenticationKey()))
     }
@@ -1187,6 +1231,37 @@ extension InMemorySecureSyncStore {
             indexed[event.eventID] = event
         }
         return indexed
+    }
+
+    private static func isVoided(
+        _ event: StoredLedgerEvent,
+        in voided: Set<String>
+    ) -> Bool {
+        if voided.contains(event.ref.value) { return true }
+        return event.origin == .legacyV2 && voided.contains("seq:\(event.wire.seq)")
+    }
+
+    /// Concurrent siblings form a max-register keyed by their stable random
+    /// event identity. Losers remain in the ledger for auditability and are
+    /// monotonically added to the voided set, so later merge order cannot
+    /// reactivate an earlier conflict loser.
+    private static func resolvingCorrectionConflicts(
+        in ledger: [StoredLedgerEvent],
+        preserving voided: Set<String>
+    ) -> Set<String> {
+        var siblings: [String: [StoredLedgerEvent]] = [:]
+        for event in ledger where event.wire.type == "Correction" {
+            guard let superseded = event.wire.supersedes else { continue }
+            siblings[superseded, default: []].append(event)
+        }
+        var resolved = voided
+        for group in siblings.values where group.count > 1 {
+            guard let winner = group.max(by: { $0.eventID < $1.eventID }) else { continue }
+            for event in group where event.eventID != winner.eventID {
+                resolved.insert(event.ref.value)
+            }
+        }
+        return resolved
     }
 
     private static func legacySequence(from value: String) -> UInt64? {

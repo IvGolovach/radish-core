@@ -27,6 +27,10 @@ The changes below are planned for the first public tag, `0.2.0`.
 - Reject negative, future-issued, reversed, zero-length, or overlong pairing
   validity windows, and prevent default-expiration integer overflow.
 - Preserve the original ledger event when a correction cannot be appended.
+- Require every active correction payload to resolve to a current
+  non-tombstoned object across local mutation, replacement, import, and merge;
+  deterministically void losing concurrent siblings while retaining their audit
+  events; and restrict `seq:N` aliases to migrated legacy events.
 - Require household sync secrets to be exactly 32 bytes.
 - Protect ledger event bodies with AES-256-GCM while retaining the authenticated
   outer v2 shape for rolling compatibility.
