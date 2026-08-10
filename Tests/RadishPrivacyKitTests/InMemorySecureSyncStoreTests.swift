@@ -17,6 +17,12 @@ private struct LegacyBundleView: Decodable {
     let nextSeq: UInt64
 }
 
+private enum LegacyMigrationRaceOutcome: Sendable {
+    case success(Data)
+    case requiresEmptyStore
+    case unexpectedFailure(String)
+}
+
 /// Frozen copy of the build-89 v2 manifest behavior at private source revision
 /// `e87e57c72eca69b18b4358c2f090b7c4cf64796d`. It deliberately treats event
 /// bodies as opaque strings and keys identity by the complete wire event,
@@ -1070,6 +1076,119 @@ extension InMemorySecureSyncStoreTests {
         let replica = try InMemorySecureSyncStore(syncSecretData: secretData)
         try replica.importSyncBundle(migrated)
         XCTAssertEqual(try replica.openPrivateObject(capID: ref.capID), Data("legacy receipt".utf8))
+    }
+
+    func testLegacyMigrationRejectsObjectStateWithoutMutation() throws {
+        let secretData = Data(repeating: 31, count: 32)
+        let incoming = try InMemorySecureSyncStore(syncSecretData: secretData)
+        _ = try incoming.putPrivateObject(canonicalBytes: Data("incoming".utf8))
+        let legacy = Self.legacyJSON(from: try incoming.exportSyncBundle())
+
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let healthy = try target.putPrivateObject(canonicalBytes: Data("healthy".utf8))
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(try target.migrateLegacySyncBundle(legacy)) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .legacyMigrationRequiresEmptyStore
+            )
+        }
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+        XCTAssertEqual(try target.openPrivateObject(capID: healthy.capID), Data("healthy".utf8))
+    }
+
+    func testLegacyMigrationRejectsLedgerStateWithoutMutation() throws {
+        let secretData = Data(repeating: 32, count: 32)
+        let incoming = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let legacy = Self.legacyJSON(from: try incoming.exportSyncBundle())
+
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        _ = try target.appendPrivateEvent(type: "existing", body: Data())
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(try target.migrateLegacySyncBundle(legacy)) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .legacyMigrationRequiresEmptyStore
+            )
+        }
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+    }
+
+    func testLegacyMigrationPreservesTombstoneAgainstStaleBundle() throws {
+        let secretData = Data(repeating: 33, count: 32)
+        let staleSource = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let stale = try staleSource.putPrivateObject(canonicalBytes: Data("deleted".utf8))
+        let authenticated = try staleSource.exportSyncBundle()
+        let legacy = Self.legacyJSON(from: authenticated)
+
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        try target.replaceSyncBundle(authenticated)
+        try target.removePrivateObject(capID: stale.capID)
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(try target.migrateLegacySyncBundle(legacy)) { error in
+            XCTAssertEqual(
+                error as? SecureSyncStoreError,
+                .legacyMigrationRequiresEmptyStore
+            )
+        }
+        XCTAssertEqual(try target.exportSyncBundle(), before)
+        try target.importLegacySyncBundle(legacy)
+        XCTAssertThrowsError(try target.openPrivateObject(capID: stale.capID)) { error in
+            XCTAssertEqual(error as? SecureSyncStoreError, .objectNotFound(stale.capID))
+        }
+    }
+
+    func testConcurrentLegacyMigrationsCommitAndReturnOneExactState() async throws {
+        let secretData = Data(repeating: 34, count: 32)
+        let firstSource = try InMemorySecureSyncStore(syncSecretData: secretData)
+        _ = try firstSource.putPrivateObject(canonicalBytes: Data("first".utf8))
+        let first = Self.legacyJSON(from: try firstSource.exportSyncBundle())
+        let secondSource = try InMemorySecureSyncStore(syncSecretData: secretData)
+        _ = try secondSource.putPrivateObject(canonicalBytes: Data("second".utf8))
+        let second = Self.legacyJSON(from: try secondSource.exportSyncBundle())
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+
+        let outcomes = await withTaskGroup(
+            of: LegacyMigrationRaceOutcome.self,
+            returning: [LegacyMigrationRaceOutcome].self
+        ) { group in
+            for bundle in [first, second] {
+                group.addTask {
+                    do {
+                        return .success(try target.migrateLegacySyncBundle(bundle))
+                    } catch SecureSyncStoreError.legacyMigrationRequiresEmptyStore {
+                        return .requiresEmptyStore
+                    } catch {
+                        return .unexpectedFailure(String(describing: error))
+                    }
+                }
+            }
+            var collected: [LegacyMigrationRaceOutcome] = []
+            for await outcome in group {
+                collected.append(outcome)
+            }
+            return collected
+        }
+
+        let successes = outcomes.compactMap { outcome -> Data? in
+            guard case .success(let bundle) = outcome else { return nil }
+            return bundle
+        }
+        let rejected = outcomes.filter { outcome in
+            guard case .requiresEmptyStore = outcome else { return false }
+            return true
+        }
+        let unexpectedFailures = outcomes.compactMap { outcome -> String? in
+            guard case .unexpectedFailure(let description) = outcome else { return nil }
+            return description
+        }
+        XCTAssertEqual(successes.count, 1)
+        XCTAssertEqual(rejected.count, 1)
+        XCTAssertTrue(unexpectedFailures.isEmpty, "Unexpected errors: \(unexpectedFailures)")
+        XCTAssertEqual(try XCTUnwrap(successes.first), try target.exportSyncBundle())
     }
 
     func testLegacyRollingImportAddsObjectsButIgnoresUnauthenticatedTombstones() throws {

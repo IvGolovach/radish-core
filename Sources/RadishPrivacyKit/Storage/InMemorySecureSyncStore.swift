@@ -454,15 +454,15 @@ extension InMemorySecureSyncStore {
         // can authenticate themselves, so destructive or sequencing metadata
         // must never be promoted into a newly authenticated bundle.
         let stagedObjects = try stageLegacyObjects(data)
-        try replace(
-            with: StagedBundle(
+        return try installLegacyMigration(
+            StagedBundle(
                 objects: stagedObjects,
                 ledger: [],
                 voided: [],
                 nextSeq: 0,
                 tombstones: []
-            ))
-        return try exportSyncBundle()
+            )
+        )
     }
 
     public func importSyncBundle(_ data: Data) throws {
@@ -500,6 +500,34 @@ extension InMemorySecureSyncStore {
             tombstones: tombstones
         )
         objects = mergedObjects
+    }
+
+    private func installLegacyMigration(_ staged: StagedBundle) throws -> Data {
+        let replacementObjects = staged.objects.filter { !staged.tombstones.contains($0.key) }
+        let authenticatedBundle = try validateState(
+            objects: replacementObjects,
+            ledger: staged.ledger,
+            voided: staged.voided,
+            nextSeq: staged.nextSeq,
+            tombstones: staged.tombstones
+        )
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard objects.isEmpty,
+            ledger.isEmpty,
+            voided.isEmpty,
+            nextSeq == 0,
+            tombstones.isEmpty
+        else {
+            throw SecureSyncStoreError.legacyMigrationRequiresEmptyStore
+        }
+        objects = replacementObjects
+        ledger = staged.ledger
+        voided = staged.voided
+        nextSeq = staged.nextSeq
+        tombstones = staged.tombstones
+        return authenticatedBundle
     }
 
     private func replace(with staged: StagedBundle) throws {
