@@ -70,6 +70,7 @@ Limits are enforced before expensive decoding or before state is mutated.
 - Malformed or unsupported pairing payloads.
 - Secrets with an invalid decoded length.
 - Expired pairing payloads.
+- Negative, future-issued, reversed, zero-length, or overlong validity windows.
 
 ## Security Properties
 

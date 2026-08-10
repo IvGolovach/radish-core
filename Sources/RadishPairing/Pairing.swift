@@ -33,7 +33,12 @@ public struct PairingPayload: Equatable, Codable, Sendable {
         self.householdDisplayName = householdDisplayName
         self.householdVerificationCode = householdVerificationCode
         self.createdAtMs = createdAtMs
-        self.expiresAtMs = expiresAtMs ?? createdAtMs + PairingCoder.defaultTTLMillis
+        if let expiresAtMs {
+            self.expiresAtMs = expiresAtMs
+        } else {
+            let defaultExpiration = createdAtMs.addingReportingOverflow(PairingCoder.defaultTTLMillis)
+            self.expiresAtMs = defaultExpiration.overflow ? createdAtMs : defaultExpiration.partialValue
+        }
     }
 }
 
@@ -90,6 +95,16 @@ public enum PairingCoder {
             throw PairingError.malformed
         }
         guard Data(base64Encoded: payload.syncSecretBase64)?.count == 32 else { throw PairingError.badSecret }
+        guard payload.createdAtMs >= 0,
+            payload.createdAtMs <= nowMs,
+            payload.expiresAtMs > payload.createdAtMs
+        else {
+            throw PairingError.malformed
+        }
+        let validityWindow = payload.expiresAtMs.subtractingReportingOverflow(payload.createdAtMs)
+        guard !validityWindow.overflow, validityWindow.partialValue <= defaultTTLMillis else {
+            throw PairingError.malformed
+        }
         guard payload.expiresAtMs >= nowMs else { throw PairingError.expired }
         return payload
     }

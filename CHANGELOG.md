@@ -24,6 +24,8 @@ The changes below are planned for the first public tag, `0.2.0`.
   preflight before Foundation materializes authenticated or legacy bundles.
 - Bound pairing-code, decoded JSON, and pairing-metadata sizes before accepting
   an untrusted payload.
+- Reject negative, future-issued, reversed, zero-length, or overlong pairing
+  validity windows, and prevent default-expiration integer overflow.
 - Preserve the original ledger event when a correction cannot be appended.
 - Require household sync secrets to be exactly 32 bytes.
 - Protect ledger event bodies with AES-256-GCM while retaining the authenticated
