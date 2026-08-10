@@ -1033,10 +1033,10 @@ extension InMemorySecureSyncStoreTests {
         XCTAssertTrue(replica.activeEvents().isEmpty)
     }
 
-    func testExhaustedSequenceThrowsBeforeMutatingLedger() throws {
+    func testAuthenticatedSparseNearExhaustionSequenceIsRejectedBeforeMutation() throws {
         let secretData = Data(repeating: 20, count: 32)
         let source = try InMemorySecureSyncStore(syncSecretData: secretData)
-        let exhausted = try Self.resignedJSON(
+        let sparseNearExhaustion = try Self.resignedJSON(
             source.exportSyncBundle(),
             secretData: secretData
         ) {
@@ -1049,15 +1049,15 @@ extension InMemorySecureSyncStoreTests {
             ]
             $0["nextSeq"] = NSNumber(value: UInt64.max - 1)
         }
-        try source.replaceSyncBundle(exhausted)
-        let eventsBefore = source.activeEvents()
+        let target = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let healthy = try target.appendPrivateEvent(type: "Healthy", body: Data())
+        let before = try target.exportSyncBundle()
 
-        XCTAssertThrowsError(
-            try source.appendPrivateEvent(type: "PurchaseAppend", body: Data())
-        ) { error in
-            XCTAssertEqual(error as? SecureSyncStoreError, .sequenceExhausted)
+        XCTAssertThrowsError(try target.importSyncBundle(sparseNearExhaustion)) { error in
+            XCTAssertEqual(error as? SecureSyncStoreError, .malformedBundle)
         }
-        XCTAssertEqual(source.activeEvents(), eventsBefore)
+        XCTAssertEqual(target.activeEvents(), [healthy])
+        XCTAssertEqual(try target.exportSyncBundle(), before)
     }
 
     func testLegacyMigrationReturnsAuthenticatedBundleWithSameObjects() throws {
@@ -1480,6 +1480,127 @@ extension InMemorySecureSyncStoreTests {
                 .bundleResourceLimitExceeded(.eventBodyBytes)
             )
         }
+    }
+
+    func testGeneratedObjectIdentifiersRespectConfiguredLimit() throws {
+        let limits = Self.testLimits(maxIdentifierBytes: 35)
+        let store = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 42, count: 32),
+            bundleLimits: limits
+        )
+        let before = try store.exportSyncBundle()
+
+        XCTAssertThrowsError(
+            try store.putPrivateObject(canonicalBytes: Data("receipt".utf8))
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.identifierBytes)
+            )
+        }
+        XCTAssertTrue(store.storedCapIDs().isEmpty)
+        XCTAssertEqual(try store.exportSyncBundle(), before)
+    }
+
+    func testInvalidLimitConfigurationFailsRecoverably() throws {
+        let disabled = SyncBundleLimits(
+            maxEncodedBytes: -1,
+            maxObjectCount: 0,
+            maxLedgerEventCount: -1,
+            maxMetadataEntryCount: 0,
+            maxIdentifierBytes: -1,
+            maxObjectBytes: 0,
+            maxCumulativeObjectBytes: -1,
+            maxEventBodyEncodedBytes: 0
+        )
+        XCTAssertEqual(disabled.maxEncodedBytes, 0)
+        XCTAssertEqual(disabled.maxObjectCount, 0)
+        XCTAssertEqual(disabled.maxLedgerEventCount, 0)
+        XCTAssertEqual(disabled.maxMetadataEntryCount, 0)
+        XCTAssertEqual(disabled.maxIdentifierBytes, 0)
+        XCTAssertEqual(disabled.maxObjectBytes, 0)
+        XCTAssertEqual(disabled.maxCumulativeObjectBytes, 0)
+        XCTAssertEqual(disabled.maxEventBodyEncodedBytes, 0)
+
+        let disabledStore = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 44, count: 32),
+            bundleLimits: disabled
+        )
+        XCTAssertThrowsError(
+            try disabledStore.putPrivateObject(canonicalBytes: Data([0x41]))
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.objectBytes)
+            )
+        }
+        XCTAssertThrowsError(
+            try disabledStore.appendPrivateEvent(type: "Event", body: Data())
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.ledgerEvents)
+            )
+        }
+        XCTAssertThrowsError(try disabledStore.exportSyncBundle()) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.encodedBytes)
+            )
+        }
+
+        let subOverheadStore = try InMemorySecureSyncStore(
+            syncSecretData: Data(repeating: 45, count: 32),
+            bundleLimits: Self.testLimits(maxObjectBytes: 27)
+        )
+        XCTAssertThrowsError(
+            try subOverheadStore.putPrivateObject(canonicalBytes: Data())
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.objectBytes)
+            )
+        }
+    }
+
+    func testProtectedEventPlaintextLimitIsEnforcedAfterDecryption() throws {
+        let secretData = Data(repeating: 43, count: 32)
+        let limits = Self.testLimits(maxEventBodyEncodedBytes: 1_024)
+
+        let boundarySource = try InMemorySecureSyncStore(syncSecretData: secretData)
+        let boundaryEvent = try boundarySource.appendPrivateEvent(
+            type: "Boundary",
+            body: Data(repeating: 0x41, count: 768)
+        )
+        let boundaryTarget = try InMemorySecureSyncStore(
+            syncSecretData: secretData,
+            bundleLimits: limits
+        )
+        try boundaryTarget.replaceSyncBundle(boundarySource.exportSyncBundle())
+        XCTAssertEqual(boundaryTarget.activeEvents(), [boundaryEvent])
+
+        let oversizedSource = try InMemorySecureSyncStore(syncSecretData: secretData)
+        _ = try oversizedSource.appendPrivateEvent(
+            type: "Oversized",
+            body: Data(repeating: 0x42, count: 769)
+        )
+        let target = try InMemorySecureSyncStore(
+            syncSecretData: secretData,
+            bundleLimits: limits
+        )
+        let healthy = try target.appendPrivateEvent(type: "Healthy", body: Data())
+        let before = try target.exportSyncBundle()
+
+        XCTAssertThrowsError(
+            try target.importSyncBundle(oversizedSource.exportSyncBundle())
+        ) { error in
+            XCTAssertEqual(
+                error as? SyncBundleError,
+                .bundleResourceLimitExceeded(.eventBodyBytes)
+            )
+        }
+        XCTAssertEqual(target.activeEvents(), [healthy])
+        XCTAssertEqual(try target.exportSyncBundle(), before)
     }
 
     func testDefaultObjectBudgetLeavesEncodedBundleHeadroom() {
@@ -1929,18 +2050,20 @@ extension InMemorySecureSyncStoreTests {
         maxEncodedBytes: Int = 16_384,
         maxObjectCount: Int = 10,
         maxLedgerEventCount: Int = 10,
+        maxIdentifierBytes: Int = 256,
         maxObjectBytes: Int = 1_024,
-        maxCumulativeObjectBytes: Int = 8_192
+        maxCumulativeObjectBytes: Int = 8_192,
+        maxEventBodyEncodedBytes: Int = 1_024
     ) -> SyncBundleLimits {
         SyncBundleLimits(
             maxEncodedBytes: maxEncodedBytes,
             maxObjectCount: maxObjectCount,
             maxLedgerEventCount: maxLedgerEventCount,
             maxMetadataEntryCount: 10,
-            maxIdentifierBytes: 256,
+            maxIdentifierBytes: maxIdentifierBytes,
             maxObjectBytes: maxObjectBytes,
             maxCumulativeObjectBytes: maxCumulativeObjectBytes,
-            maxEventBodyEncodedBytes: 1_024
+            maxEventBodyEncodedBytes: maxEventBodyEncodedBytes
         )
     }
 

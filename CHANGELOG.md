@@ -24,6 +24,9 @@ The changes below are planned for the first public tag, `0.2.0`.
   cumulative-object resource limits.
 - Enforce sync-bundle structural counts and field limits with a streaming JSON
   preflight before Foundation materializes authenticated or legacy bundles.
+- Reject sparse near-exhaustion sequence state, enforce generated-identifier
+  and decrypted-event-body limits, and make invalid custom limit
+  configurations fail recoverably instead of terminating the process.
 - Bound pairing-code, decoded JSON, and pairing-metadata sizes before accepting
   an untrusted payload.
 - Reject negative, future-issued, reversed, zero-length, or overlong pairing
