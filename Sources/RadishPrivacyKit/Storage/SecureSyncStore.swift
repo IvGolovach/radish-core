@@ -48,6 +48,9 @@ public enum SecureSyncStoreError: Error, Equatable, Sendable {
     case integrityCheckFailed(CapID)
     case bundleAuthenticationFailed
     case legacyMigrationUnsupported
+    /// Destructive one-time migration is valid only before the store has any
+    /// object, ledger, sequence, voided-event, or tombstone state.
+    case legacyMigrationRequiresEmptyStore
     case sequenceExhausted
 }
 
@@ -73,8 +76,9 @@ public protocol SecureSyncStore: Sendable {
     /// snapshot; merge import is not a safe rollback because of tombstones.
     func replaceSyncBundle(_ bundle: Data) throws
     /// One-time migration for a pre-authentication local bundle. Implementers
-    /// must validate every sealed object before replacing state and return the
-    /// same state in the current authenticated wire format.
+    /// must validate every sealed object, require a completely empty store,
+    /// and atomically install and return the same state in the current
+    /// authenticated wire format.
     func migrateLegacySyncBundle(_ bundle: Data) throws -> Data
     func importSyncBundle(_ bundle: Data) throws
     /// Add-only rolling-upgrade import for bundles written before whole-bundle

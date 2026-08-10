@@ -51,6 +51,8 @@ environment.
 - A current authenticated bundle being mislabeled as a legacy bundle.
 - Unauthenticated legacy metadata attempting to create trusted deletion,
   correction, or sequencing state.
+- Repeated or concurrent one-time legacy migration attempting to erase current
+  objects, ledger history, sequence state, or deletion tombstones.
 
 Legacy imports are add-only. Individually sealed legacy objects must still
 authenticate and match their content IDs. Unauthenticated legacy tombstones,
@@ -83,6 +85,9 @@ Limits are enforced before expensive decoding or before state is mutated.
 - AES-256-GCM protects each ledger event body and binds it to a random event ID
   plus its visible outer metadata.
 - Import, replacement, and migration validate data before committing state.
+- One-time legacy migration requires a completely empty store and installs the
+  validated state while returning its exact authenticated bytes as one
+  linearized operation.
 - Ledger merge is deterministic by event identity, and conflicting identities
   fail before mutation.
 - Every active correction must retain a currently stored non-tombstoned

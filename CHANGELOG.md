@@ -18,6 +18,8 @@ The changes below are planned for the first public tag, `0.2.0`.
 - Authenticate current sync-bundle manifests before state mutation.
 - Restrict legacy migration to individually authenticated sealed objects and
   discard unauthenticated tombstone, ledger, voided-event, and sequence state.
+- Require destructive one-time legacy migration to start from a completely
+  empty store and atomically commit and return the exact authenticated result.
 - Add encoded-size, item-count, identifier, event-body, per-object, and
   cumulative-object resource limits.
 - Enforce sync-bundle structural counts and field limits with a streaming JSON
