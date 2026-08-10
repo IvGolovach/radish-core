@@ -4,6 +4,8 @@
 /// Resource limits applied before a sync bundle is authenticated, decoded, or
 /// merged. The defaults are deliberately generous for a household history but
 /// bounded so an untrusted bundle cannot trigger unbounded allocation or work.
+/// Non-positive custom values are normalized to zero so invalid configuration
+/// fails through the same recoverable resource-limit errors as untrusted data.
 public struct SyncBundleLimits: Equatable, Sendable {
     public let maxEncodedBytes: Int
     public let maxObjectCount: Int
@@ -37,23 +39,14 @@ public struct SyncBundleLimits: Equatable, Sendable {
         maxCumulativeObjectBytes: Int,
         maxEventBodyEncodedBytes: Int
     ) {
-        precondition(maxEncodedBytes > 0)
-        precondition(maxObjectCount > 0)
-        precondition(maxLedgerEventCount > 0)
-        precondition(maxMetadataEntryCount > 0)
-        precondition(maxIdentifierBytes > 0)
-        precondition(maxObjectBytes > 0)
-        precondition(maxCumulativeObjectBytes > 0)
-        precondition(maxEventBodyEncodedBytes > 0)
-
-        self.maxEncodedBytes = maxEncodedBytes
-        self.maxObjectCount = maxObjectCount
-        self.maxLedgerEventCount = maxLedgerEventCount
-        self.maxMetadataEntryCount = maxMetadataEntryCount
-        self.maxIdentifierBytes = maxIdentifierBytes
-        self.maxObjectBytes = maxObjectBytes
-        self.maxCumulativeObjectBytes = maxCumulativeObjectBytes
-        self.maxEventBodyEncodedBytes = maxEventBodyEncodedBytes
+        self.maxEncodedBytes = max(0, maxEncodedBytes)
+        self.maxObjectCount = max(0, maxObjectCount)
+        self.maxLedgerEventCount = max(0, maxLedgerEventCount)
+        self.maxMetadataEntryCount = max(0, maxMetadataEntryCount)
+        self.maxIdentifierBytes = max(0, maxIdentifierBytes)
+        self.maxObjectBytes = max(0, maxObjectBytes)
+        self.maxCumulativeObjectBytes = max(0, maxCumulativeObjectBytes)
+        self.maxEventBodyEncodedBytes = max(0, maxEventBodyEncodedBytes)
     }
 }
 

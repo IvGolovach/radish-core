@@ -159,12 +159,21 @@ public final class InMemorySecureSyncStore: SecureSyncStore, @unchecked Sendable
     // MARK: - Objects
 
     public func putPrivateObject(canonicalBytes: Data) throws -> StoredObjectRef {
-        let maximumPlaintextBytes = max(0, bundleLimits.maxObjectBytes - Self.sealedObjectOverheadBytes)
+        let maximumPlaintextBytes =
+            bundleLimits.maxObjectBytes >= Self.sealedObjectOverheadBytes
+            ? bundleLimits.maxObjectBytes - Self.sealedObjectOverheadBytes : 0
         guard canonicalBytes.count <= maximumPlaintextBytes else {
             throw SyncBundleError.bundleResourceLimitExceeded(.objectBytes)
         }
         let cid = RadishCID.derive(canonicalBytes)
         let capID = Self.randomCapID()
+        guard
+            [capID.value, cid.value].allSatisfy({
+                $0.utf8.count <= bundleLimits.maxIdentifierBytes
+            })
+        else {
+            throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
+        }
         let (key, nonce) = try sealingMaterial(capID: capID, cidLink: cid)
         let box = try AES.GCM.seal(
             canonicalBytes, using: key, nonce: nonce,
@@ -304,7 +313,8 @@ private extension InMemorySecureSyncStore {
             payloadCIDLink: payloadCIDLink
         )
         let seq = nextSeq
-        let candidateNextSeq = nextSeq + 1
+        let (candidateNextSeq, overflow) = nextSeq.addingReportingOverflow(1)
+        guard !overflow else { throw SecureSyncStoreError.sequenceExhausted }
         let eventID = Self.randomEventID()
         let event = try protectLedgerEvent(
             descriptor: LedgerEventDescriptor(
@@ -817,13 +827,14 @@ extension InMemorySecureSyncStore {
             payloadCIDLink: wire.payloadCIDLink
         )
         let sealingMaterial = try ledgerEventSealingMaterial(eventID: eventID)
+        let plaintext: Data
         do {
             let box = try AES.GCM.SealedBox(combined: combined)
             let receivedNonce = box.nonce.withUnsafeBytes { Data($0) }
             guard receivedNonce == sealingMaterial.nonceData else {
                 throw InMemorySecureSyncStoreError.eventBodyAuthenticationFailed(eventRef)
             }
-            _ = try AES.GCM.open(
+            plaintext = try AES.GCM.open(
                 box,
                 using: sealingMaterial.key,
                 authenticating: try ledgerEventAAD(for: descriptor)
@@ -833,7 +844,17 @@ extension InMemorySecureSyncStore {
         } catch {
             throw InMemorySecureSyncStoreError.eventBodyAuthenticationFailed(eventRef)
         }
+        try validateDecryptedLedgerBodySize(plaintext)
         return StoredLedgerEvent(eventID: eventID, origin: origin, wire: wire)
+    }
+
+    private func validateDecryptedLedgerBodySize(_ plaintext: Data) throws {
+        guard
+            SyncBundleLimits.maximumBase64Length(forDecodedByteCount: plaintext.count)
+                <= bundleLimits.maxEventBodyEncodedBytes
+        else {
+            throw SyncBundleError.bundleResourceLimitExceeded(.eventBodyBytes)
+        }
     }
 
     private func validateLedgerFields(
@@ -972,6 +993,9 @@ extension InMemorySecureSyncStore {
             }
         }
         let stagedLedger = Self.sortedLedger(Array(stagedByEventID.values))
+        guard bundle.nextSeq <= UInt64(stagedLedger.count) else {
+            throw SecureSyncStoreError.malformedBundle
+        }
         let stagedVoided = Self.resolvingCorrectionConflicts(
             in: stagedLedger,
             preserving: Set(bundle.voided)
@@ -1093,6 +1117,15 @@ extension InMemorySecureSyncStore {
             throw SyncBundleError.bundleResourceLimitExceeded(.metadataEntries)
         }
 
+        for object in payload.objects {
+            guard
+                [object.capID, object.cidLink].allSatisfy({
+                    $0.utf8.count <= bundleLimits.maxIdentifierBytes
+                })
+            else {
+                throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
+            }
+        }
         for value in payload.voided + payload.tombstones {
             guard value.utf8.count <= bundleLimits.maxIdentifierBytes else {
                 throw SyncBundleError.bundleResourceLimitExceeded(.identifierBytes)
