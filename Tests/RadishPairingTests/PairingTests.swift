@@ -65,6 +65,76 @@ final class PairingTests: XCTestCase {
         }
     }
 
+    func testValidityWindowCannotExceedDefaultTTL() throws {
+        let maximumWindow = PairingPayload(
+            householdId: "hh",
+            syncSecretBase64: secret,
+            createdAtMs: 1_000,
+            expiresAtMs: 1_000 + PairingCoder.defaultTTLMillis
+        )
+        let code = PairingCoder.encode(maximumWindow)
+        XCTAssertEqual(try PairingCoder.decode(code, nowMs: 2_000), maximumWindow)
+        XCTAssertEqual(try PairingCoder.decode(code, nowMs: maximumWindow.expiresAtMs), maximumWindow)
+
+        let oversizedWindow = PairingPayload(
+            householdId: "hh",
+            syncSecretBase64: secret,
+            createdAtMs: 1_000,
+            expiresAtMs: 1_001 + PairingCoder.defaultTTLMillis
+        )
+        assertMalformed(PairingCoder.encode(oversizedWindow), nowMs: 2_000)
+    }
+
+    func testInvalidPairingDatesAreRejected() {
+        let invalidPayloads = [
+            PairingPayload(
+                householdId: "hh",
+                syncSecretBase64: secret,
+                createdAtMs: 2_001,
+                expiresAtMs: 3_000
+            ),
+            PairingPayload(
+                householdId: "hh",
+                syncSecretBase64: secret,
+                createdAtMs: 3_000,
+                expiresAtMs: 2_500
+            ),
+            PairingPayload(
+                householdId: "hh",
+                syncSecretBase64: secret,
+                createdAtMs: 2_000,
+                expiresAtMs: 2_000
+            ),
+            PairingPayload(
+                householdId: "hh",
+                syncSecretBase64: secret,
+                createdAtMs: -1,
+                expiresAtMs: 1_000
+            ),
+            PairingPayload(
+                householdId: "hh",
+                syncSecretBase64: secret,
+                createdAtMs: Int.min,
+                expiresAtMs: Int.max
+            )
+        ]
+
+        for payload in invalidPayloads {
+            assertMalformed(PairingCoder.encode(payload), nowMs: 2_000)
+        }
+    }
+
+    func testDefaultExpirationAvoidsIntegerOverflow() {
+        let payload = PairingPayload(
+            householdId: "hh",
+            syncSecretBase64: secret,
+            createdAtMs: Int.max
+        )
+
+        XCTAssertEqual(payload.expiresAtMs, Int.max)
+        assertMalformed(PairingCoder.encode(payload), nowMs: 2_000)
+    }
+
     func testMalformed() {
         XCTAssertThrowsError(try PairingCoder.decode("nope")) { error in
             XCTAssertTrue(error is PairingError)
@@ -207,8 +277,13 @@ final class PairingTests: XCTestCase {
         return "radish-pair:" + Data(json.utf8).base64EncodedString()
     }
 
-    private func assertMalformed(_ code: String, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertThrowsError(try PairingCoder.decode(code), file: file, line: line) { error in
+    private func assertMalformed(
+        _ code: String,
+        nowMs: Int = PairingCoder.currentTimeMs(),
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try PairingCoder.decode(code, nowMs: nowMs), file: file, line: line) { error in
             XCTAssertEqual(error as? PairingError, .malformed, file: file, line: line)
         }
     }
