@@ -37,6 +37,9 @@ public struct StoredObjectRef: Hashable, Sendable {
 
 public enum SecureSyncStoreError: Error, Equatable, Sendable {
     case objectNotFound(CapID)
+    /// A correction may reference only a currently stored, non-tombstoned
+    /// replacement object.
+    case replacementObjectNotFound(PayloadCID)
     case decryptionFailed
     case unknownEvent(EventRef)
     case malformedBundle

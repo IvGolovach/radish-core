@@ -41,6 +41,8 @@ environment.
 - A stale synchronized bundle attempting to restore a locally deleted record.
 - Duplicate imports attempting to amplify ledger entries.
 - Concurrent devices independently creating the same sequence number.
+- Concurrent devices correcting the same event to different replacement
+  objects.
 - The same event or capability identity being presented with conflicting
   authenticated content.
 
@@ -83,6 +85,12 @@ Limits are enforced before expensive decoding or before state is mutated.
 - Import, replacement, and migration validate data before committing state.
 - Ledger merge is deterministic by event identity, and conflicting identities
   fail before mutation.
+- Every active correction must retain a currently stored non-tombstoned
+  replacement across local mutation, replacement, import, and merge. Concurrent
+  sibling corrections form a deterministic max-register by event identity;
+  losing corrections remain in the audit ledger as voided events.
+- Legacy `seq:N` correction aliases resolve only migrated legacy-v2 events,
+  never native opaque event identities.
 - Tombstones win over stale object copies.
 - Pairing payloads are deterministic for stable QR rendering, versioned,
   size-bounded, and time-bounded.
