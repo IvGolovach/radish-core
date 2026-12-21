@@ -16,11 +16,17 @@ concurrency:
 jobs:
   provenance:
     name: Export scope and manifest
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 10
     env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      - name: Verify Xcode 27.3 (27C47)
+        run: |
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          grep -Fxq 'Xcode 27.3' <<< "$xcode_version"
+          grep -Fxq 'Build version 27C47' <<< "$xcode_version"
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
         with:
@@ -30,11 +36,17 @@ jobs:
 
   quality:
     name: Format, build, and test
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      - name: Verify Xcode 27.3 (27C47)
+        run: |
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          grep -Fxq 'Xcode 27.3' <<< "$xcode_version"
+          grep -Fxq 'Build version 27C47' <<< "$xcode_version"
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
         with:
